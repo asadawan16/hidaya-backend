@@ -1,5 +1,7 @@
-// Migration: grant the 2026-11-07 permissions to existing roles.
-//   task.read + task.manage → admin, principal, coordinator, qci
+// Migration: grant the Tasks permissions to existing roles.
+//   task.read               → admin (see every task)
+//   task.manage             → admin, principal, coordinator, qci
+//   task.leads              → admin (link tasks to leads)
 //   revenue.manage          → admin (set the PKR conversion rates)
 // super_admin gains them on its own at server start (index.js sync). Uses
 // $addToSet, so nothing else is touched. Idempotent. Dry-run by default.
@@ -11,10 +13,12 @@ import mongoose from 'mongoose'
 import Role from '../models/Role.js'
 
 const GRANTS = {
-  admin: ['task.read', 'task.manage', 'revenue.manage'],
-  principal: ['task.read', 'task.manage'],
-  coordinator: ['task.read', 'task.manage'],
-  qci: ['task.read', 'task.manage'],
+  admin: ['task.read', 'task.manage', 'task.leads', 'revenue.manage'],
+  // Not task.read: the client wants these to see only their own tasks
+  // (13 Nov 2026) — see migrate-task-read-admin-only.mjs.
+  principal: ['task.manage'],
+  coordinator: ['task.manage'],
+  qci: ['task.manage'],
 }
 const APPLY = process.argv.includes('--apply')
 
