@@ -65,6 +65,10 @@ export function initSocket(server) {
     if (canUseChats(perms)) {
       socket.join('whatsapp-chats')
     }
+    // Video classroom: live board pings + alerts (crying, silence, waiting…).
+    if (perms.has('classroom.monitor')) {
+      socket.join('classroom-monitor')
+    }
 
     // ── Presence ──
     const wasOffline = !onlineCounts.has(socket.userId)

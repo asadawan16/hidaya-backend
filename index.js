@@ -65,6 +65,10 @@ import whatsappWebhookRoutes from './routes/whatsappWebhookRoutes.js'
 import portalWhatsappRoutes from './routes/portalWhatsappRoutes.js'
 import portalClassReminderRoutes from './routes/portalClassReminderRoutes.js'
 import portalWhatsappChatRoutes from './routes/portalWhatsappChatRoutes.js'
+import portalClassroomRoutes from './routes/portalClassroomRoutes.js'
+import classroomRoutes from './routes/classroomRoutes.js'
+import { webhook as classroomWebhook } from './controllers/classroomController.js'
+import { runClassroomJobs } from './services/classroom.js'
 import { isAllowedOrigin } from './config/sites.js'
 import { initSocket } from './config/socket.js'
 // import requestLogger from './middleware/requestLogger.js' // disabled 2026-08-02 — see app.use note below
@@ -137,6 +141,11 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), strip
 // GET is Meta's one-off verify handshake (WHATSAPP_VERIFY_TOKEN).
 app.use('/api/whatsapp/webhook', whatsappWebhookRoutes)
 
+// Video classroom webhook (LiveKit, self-hosted — hidaya-video/). Same rule: a
+// JWT in Authorization carries the SHA-256 of the exact body bytes. LiveKit
+// sends application/webhook+json, so accept any type here.
+app.post('/api/classroom/webhook', express.raw({ type: '*/*', limit: '1mb' }), classroomWebhook)
+
 app.use(express.json({ limit: '5mb' }))
 
 // Request logging DISABLED (2026-08-02): the per-request access logger wrote one
@@ -161,6 +170,8 @@ app.use('/api/class-links', rl(300))
 // checkout + trial form. Generous enough for a shared office IP, tight enough
 // that nobody can farm payment links.
 app.use('/api/public', rl(60))
+// In-room calls (chat, admit, state polls) and the AI worker's batches.
+app.use('/api/classroom', rl(1200))
 app.use('/api/portal/auth/forgot-password', rl(10))
 app.use('/api/portal/auth/reset-password', rl(20))
 app.use('/api/portal/auth', rl(100))
@@ -182,6 +193,8 @@ app.use('/api/logs', logRoutes)
 app.use('/api/class-links', publicClassLinkRoutes)
 // Public (unauthenticated) — satellite marketing sites (qurantutornow.com)
 app.use('/api/public', publicCheckoutRoutes)
+// Public (self-authenticating) — video classroom: AI worker + in-room actions
+app.use('/api/classroom', classroomRoutes)
 
 // Portal routes
 app.use('/api/portal/auth', portalAuthRoutes)
@@ -225,6 +238,7 @@ app.use('/api/portal/tasks', portalTaskRoutes)
 app.use('/api/portal/whatsapp', portalWhatsappRoutes)
 app.use('/api/portal/class-reminders', portalClassReminderRoutes)
 app.use('/api/portal/whatsapp-chats', portalWhatsappChatRoutes)
+app.use('/api/portal/classroom', portalClassroomRoutes)
 
 // Health
 app.get('/api/health', (_req, res) => res.json({ status: 'ok', time: new Date().toISOString() }))
@@ -290,4 +304,10 @@ server.listen(PORT, () => {
   // reminder. Every 15 min; each sends at most once a day per task.
   setTimeout(runTaskDueReminders, 30 * 1000)
   setInterval(runTaskDueReminders, 15 * 60 * 1000)
+
+  // Video classroom: start classes when the tutor is in, late / missed for the
+  // student, "student waiting" alerts, summaries. Every minute; a no-op unless
+  // the classroom is entitled (CLASSROOM_FEATURES) and switched on.
+  setTimeout(runClassroomJobs, 45 * 1000)
+  setInterval(runClassroomJobs, 60 * 1000)
 })

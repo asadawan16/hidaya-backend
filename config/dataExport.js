@@ -61,6 +61,9 @@ import ClassLinkSettings from '../models/ClassLinkSettings.js'
 import StudentClassLink from '../models/StudentClassLink.js'
 import CoachSession from '../models/CoachSession.js'
 import CoachSettings from '../models/CoachSettings.js'
+import ClassCall from '../models/ClassCall.js'
+import ClassTranscriptLine from '../models/ClassTranscriptLine.js'
+import ClassroomSettings from '../models/ClassroomSettings.js'
 import CoachScript from '../models/CoachScript.js'
 import CoachAssignment from '../models/CoachAssignment.js'
 import Task from '../models/Task.js'
@@ -129,6 +132,10 @@ export const EXPORT_COLLECTIONS = [
   { folder: 'communication', file: 'class-links', label: 'Class links board', model: ClassLink },
   { folder: 'communication', file: 'class-link-settings', label: 'Class links settings', model: ClassLinkSettings },
   { folder: 'communication', file: 'student-class-links', label: 'Student class pages', model: StudentClassLink },
+
+  { folder: 'classroom', file: 'class-calls', label: 'Video classroom calls', model: ClassCall },
+  { folder: 'classroom', file: 'class-transcripts', label: 'Video classroom transcripts', model: ClassTranscriptLine },
+  { folder: 'classroom', file: 'classroom-settings', label: 'Video classroom settings', model: ClassroomSettings },
 
   { folder: 'training', file: 'english-coach-tests', label: 'English Coach tests', model: CoachSession },
   { folder: 'training', file: 'english-coach-settings', label: 'English Coach settings', model: CoachSettings },

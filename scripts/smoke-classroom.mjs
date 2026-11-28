@@ -1,0 +1,435 @@
+// Smoke test for the video classroom (/api/portal/classroom, /api/classroom,
+// /api/class-links/student/:token/classroom):
+//
+//   - the entitlement gate (CLASSROOM_FEATURES): unset = nothing exists; unpaid
+//     features are absent from /config and /settings and their switches ignored
+//   - rollout (pilot tutors), the join window, who may join (own tutor, own
+//     student, monitors listening in hidden), the waiting room for link joiners
+//   - LiveKit tokens: room, identity, rights (decoded and checked)
+//   - the signed LiveKit webhook → attendance: started on tutor join, on time /
+//     late, missed by the job when the student never joins, reopened as late
+//     when they turn up; real minutes on the class when the room closes
+//   - "student waiting, tutor not here" alert + the tutor's notification
+//   - in-room calls authenticated by the LiveKit token: state, admit, chat with
+//     hidden phone numbers, end
+//   - the AI worker's ingest: secret, transcript lines (a re-sent batch is not
+//     doubled), talk time, alerts with cool-down → monitors notified; events for
+//     features the call doesn't have are dropped
+//   - the monitor board, call list and class report
+//
+// Runs against a THROWAWAY database (hidaya_classroom_smoke) on the same
+// cluster and drops it. The media server is stubbed — no LiveKit, Docker or
+// running backend needed. Needs MONGODB_URI and JWT_SECRET only.
+// Run: node scripts/smoke-classroom.mjs
+import 'dotenv/config'
+import crypto from 'crypto'
+import express from 'express'
+import jwt from 'jsonwebtoken'
+import mongoose from 'mongoose'
+
+process.env.LIVEKIT_URL = 'wss://video.smoke.test'
+process.env.LIVEKIT_API_KEY = 'APIsmoke'
+process.env.LIVEKIT_API_SECRET = 'smoke-secret-that-is-long-enough-0123456789'
+process.env.CLASSROOM_AI_SECRET = 'ai-smoke-secret'
+process.env.CLASSROOM_FEATURES = ''
+
+const { default: User } = await import('../models/User.js')
+const { default: Role } = await import('../models/Role.js')
+const { default: Student } = await import('../models/Student.js')
+const { default: TutorProfile } = await import('../models/TutorProfile.js')
+const { default: ClassSession } = await import('../models/ClassSession.js')
+const { default: ClassCall } = await import('../models/ClassCall.js')
+const { default: ClassTranscriptLine } = await import('../models/ClassTranscriptLine.js')
+const { default: ClassroomSettings } = await import('../models/ClassroomSettings.js')
+const { default: StudentClassLink } = await import('../models/StudentClassLink.js')
+const { default: Notification } = await import('../models/Notification.js')
+const { default: ClassSlot } = await import('../models/ClassSlot.js')
+const { DEFAULT_ROLE_PERMISSIONS } = await import('../config/permissions.js')
+const { default: portalClassroomRoutes } = await import('../routes/portalClassroomRoutes.js')
+const { default: classroomRoutes } = await import('../routes/classroomRoutes.js')
+const { default: publicClassLinkRoutes } = await import('../routes/publicClassLinkRoutes.js')
+const { webhook } = await import('../controllers/classroomController.js')
+const { setRoomServiceForTests } = await import('../services/livekit.js')
+const { runClassroomJobs, minutesPresent } = await import('../services/classroom.js')
+
+let pass = 0, fail = 0
+const ok = (c, m, detail = '') => {
+  if (c) { pass++; console.log('  ✓', m) } else { fail++; console.error('  ✗', m, detail === '' ? '' : JSON.stringify(detail)) }
+}
+
+// ── LiveKit stub ──
+const lk = { rooms: new Map(), present: new Map(), calls: [], down: false }
+setRoomServiceForTests({
+  async createRoom(o) { lk.calls.push(['createRoom', o.name]); lk.rooms.set(o.name, o.metadata); return { name: o.name } },
+  async updateRoomMetadata(name, md) { lk.calls.push(['updateRoomMetadata', name]); lk.rooms.set(name, md); return {} },
+  async updateParticipant(room, identity, opts) { lk.calls.push(['updateParticipant', room, identity, opts]); return {} },
+  async removeParticipant(room, identity) { lk.calls.push(['removeParticipant', room, identity]) },
+  async deleteRoom(room) { lk.calls.push(['deleteRoom', room]) },
+  async listParticipants(room) {
+    if (lk.down) throw new Error('connect ECONNREFUSED 10.0.0.1:443')
+    return (lk.present.get(room) || []).map(identity => ({ identity }))
+  },
+  async sendData(room, data, kind, opts) { lk.calls.push(['sendData', room, JSON.parse(new TextDecoder().decode(data)), opts]) },
+})
+const lkCalls = (name) => lk.calls.filter(c => c[0] === name)
+
+const SMOKE_DB = 'hidaya_classroom_smoke'
+await mongoose.connect(process.env.MONGODB_URI, { dbName: SMOKE_DB })
+if (mongoose.connection.name !== SMOKE_DB) {
+  console.error(`Refusing to run: connected to "${mongoose.connection.name}", expected "${SMOKE_DB}"`)
+  process.exit(1)
+}
+await mongoose.connection.dropDatabase()
+await Promise.all([ClassCall.init(), ClassTranscriptLine.init(), ClassroomSettings.init()])
+
+const app = express()
+app.post('/api/classroom/webhook', express.raw({ type: '*/*' }), webhook)
+app.use(express.json())
+app.use('/api/portal/classroom', portalClassroomRoutes)
+app.use('/api/classroom', classroomRoutes)
+app.use('/api/class-links', publicClassLinkRoutes)
+const server = app.listen(0)
+const base = `http://127.0.0.1:${server.address().port}/api`
+
+const portalToken = (user) => jwt.sign({ id: user._id, type: 'portal' }, process.env.JWT_SECRET, { expiresIn: '10m' })
+async function http(method, path, { user, bearer, body, raw, headers = {} } = {}) {
+  const h = { ...headers }
+  if (user) h.Authorization = `Bearer ${portalToken(user)}`
+  if (bearer) h.Authorization = `Bearer ${bearer}`
+  if (body !== undefined && raw === undefined) h['Content-Type'] = 'application/json'
+  const res = await fetch(base + path, { method, headers: h, body: raw !== undefined ? raw : body !== undefined ? JSON.stringify(body) : undefined })
+  let data = null
+  try { data = await res.json() } catch { /* empty */ }
+  return { status: res.status, data }
+}
+const claims = (token) => jwt.verify(token, process.env.LIVEKIT_API_SECRET)
+
+// A LiveKit webhook, signed the way LiveKit signs it.
+async function hook(event, room, identity, extra = {}) {
+  const body = JSON.stringify({ event, room: { name: room }, participant: identity ? { identity, name: identity } : undefined, createdAt: String(Math.floor(Date.now() / 1000)), id: crypto.randomUUID(), ...extra })
+  const sha = crypto.createHash('sha256').update(body).digest('base64')
+  const auth = jwt.sign({ sha256: sha }, process.env.LIVEKIT_API_SECRET, { issuer: process.env.LIVEKIT_API_KEY, expiresIn: '5m' })
+  const res = await fetch(`${base}/classroom/webhook`, { method: 'POST', headers: { 'Content-Type': 'application/webhook+json', Authorization: auth }, body })
+  await new Promise(r => setTimeout(r, 120)) // handled after the ack
+  return res.status
+}
+const ai = (room, events, secret = process.env.CLASSROOM_AI_SECRET) =>
+  http('POST', '/classroom/ai/events', { bearer: secret, body: { room, events } })
+
+// PKT wall clock for "now + offset minutes"
+function pktSlot(offsetMin, lengthMin = 30) {
+  const start = new Date(Date.now() + offsetMin * 60_000 + 5 * 3600_000)
+  const end = new Date(start.getTime() + lengthMin * 60_000)
+  const hhmm = (d) => d.toISOString().slice(11, 16)
+  return { date: new Date(`${start.toISOString().slice(0, 10)}T00:00:00.000Z`), scheduledStart: hhmm(start), scheduledEnd: hhmm(end) }
+}
+
+try {
+  const roles = {}
+  for (const key of ['super_admin', 'admin', 'qcm', 'tutor', 'student']) {
+    roles[key] = await Role.create({ key, name: key, permissions: DEFAULT_ROLE_PERMISSIONS[key] || [], system: true })
+  }
+  let n = 0
+  const mkUser = (name, role, extra = {}) => User.create({ email: `u${++n}@smoke.test`, password: 'Smoke@12345', displayName: name, roles: [roles[role]._id], ...extra })
+  const admin = await mkUser('Ali Admin', 'admin')
+  const qcm = await mkUser('Qamar QCM', 'qcm')
+  const tUser = await mkUser('Sana Tutor', 'tutor')
+  const t2User = await mkUser('Bilal Tutor', 'tutor')
+  const tutor = await TutorProfile.create({ tutorId: 'T01', userId: tUser._id, name: 'Sana Tutor', meetLink: 'https://meet.google.com/abc-defg-hij' })
+  const tutor2 = await TutorProfile.create({ tutorId: 'T02', userId: t2User._id, name: 'Bilal Tutor' })
+  await User.updateOne({ _id: tUser._id }, { linkedTutorId: tutor._id })
+  await User.updateOne({ _id: t2User._id }, { linkedTutorId: tutor2._id })
+
+  const mkStudent = (rollNo, name, extra = {}) => Student.create({ rollNo, name, status: 'active', ...extra })
+  const ahmed = await mkStudent('HID501', 'Ahmed Khan')
+  const sara = await mkStudent('HID502', 'Sara Malik')
+  const omar = await mkStudent('HID503', 'Omar Ali')
+  const zain = await mkStudent('HID504', 'Zain Raza')
+  const hana = await mkStudent('HID505', 'Hana Iqbal')
+  const away = await mkStudent('HID506', 'Away Student', { status: 'leave' })
+  const sUser = await mkUser('Ahmed Khan', 'student', { linkedStudentId: ahmed._id })
+  const s2User = await mkUser('Sara Malik', 'student', { linkedStudentId: sara._id })
+  await StudentClassLink.create({ student: omar._id, studentName: omar.name, rollNo: 'HID503', token: 'hid503', url: 'https://meet.google.com/omar-link' })
+
+  const mkSession = (student, offsetMin, t = tutor) => ClassSession.create({ studentId: student._id, tutorId: t._id, status: 'scheduled', ...pktSlot(offsetMin) })
+  const sNow = await mkSession(ahmed, -2) // started 2 min ago
+  const sLate = await mkSession(sara, -9) // started 9 min ago
+  const sLink = await mkSession(omar, -1)
+  const sMissed = await mkSession(zain, -20)
+  const sWaiting = await mkSession(hana, -7)
+  const sFuture = await mkSession(ahmed, 120)
+  const sOther = await mkSession(sara, -2, tutor2)
+  const sAway = await mkSession(away, -2)
+
+  console.log('\nNot paid for: nothing exists')
+  let r = await http('GET', '/portal/classroom/config', { user: tUser })
+  ok(r.status === 200 && r.data.available === false && !('features' in r.data), 'config says unavailable and names no features', r.data)
+  r = await http('POST', `/portal/classroom/sessions/${sNow._id}/join`, { user: tUser })
+  ok(r.status === 404 && r.data.code === 'classroom_off', 'join → 404 classroom_off')
+  r = await http('GET', '/portal/classroom/settings', { user: admin })
+  ok(r.status === 404, 'settings → 404 even for an admin')
+  r = await http('GET', '/class-links/student/hid503/classroom')
+  ok(r.status === 200 && r.data.available === false, 'student page: no classroom')
+
+  console.log('\nPaid for the core only (classroom, attendance, monitor)')
+  process.env.CLASSROOM_FEATURES = 'classroom, attendance,monitor,bogus'
+  r = await http('GET', '/portal/classroom/settings', { user: admin })
+  ok(r.status === 200, 'admin can open settings')
+  ok(r.data.catalog.map(f => f.key).join() === 'classroom,attendance,monitor', 'catalog lists only the paid features', r.data.catalog.map(f => f.key))
+  ok(r.data.server.configured === true, 'server reported configured')
+  r = await http('GET', '/portal/classroom/settings', { user: tUser })
+  ok(r.status === 403, 'a tutor cannot open settings')
+  r = await http('PUT', '/portal/classroom/settings', { user: admin, body: { enabled: true, rollout: 'pilot', pilotTutorIds: [String(tutor._id), 'junk'], cryAlert: { sensitivity: 'high', enabled: false }, attendance: { lateAfterMinutes: 5, missedAfterMinutes: 15, tutorLateMinutes: 5 } } })
+  ok(r.status === 200 && r.data.settings.enabled && r.data.settings.pilotTutorIds.join() === String(tutor._id), 'switched on with one pilot tutor (junk id dropped)', r.data?.settings)
+  ok(r.data.settings.cryAlert.sensitivity === 'medium' && r.data.settings.cryAlert.enabled === true, 'an unpaid feature\'s switch is ignored')
+  ok(Object.keys(r.data.features).sort().join() === 'attendance,classroom,monitor', 'effective features = the paid ones', r.data.features)
+  r = await http('PUT', '/portal/classroom/settings', { user: admin, body: { attendance: { lateAfterMinutes: 10, missedAfterMinutes: 8 } } })
+  ok(r.status === 400, 'missed earlier than late is refused')
+
+  r = await http('GET', '/portal/classroom/config', { user: tUser })
+  ok(r.data.available && r.data.inRollout === true && r.data.features.attendance === true, 'pilot tutor: available, in rollout', r.data)
+  ok(!('cry_alert' in r.data.features) && !('transcript' in r.data.features), 'unpaid features are absent, not false')
+  r = await http('GET', '/portal/classroom/config', { user: t2User })
+  ok(r.data.inRollout === false, 'other tutor: not in rollout')
+  r = await http('GET', '/portal/classroom/config', { user: sUser })
+  ok(r.data.available && !('pilotTutorIds' in r.data), 'student account never gets the pilot list')
+  await ClassSlot.create({ studentId: ahmed._id, tutorId: tutor._id, dayOfWeek: 1, startTime: '20:00' })
+  await ClassSlot.create({ studentId: ahmed._id, tutorId: tutor2._id, dayOfWeek: 2, startTime: '20:00' })
+  r = await http('GET', '/portal/classroom/config', { user: sUser })
+  ok(JSON.stringify(r.data.classroomTutorIds) === JSON.stringify([String(tutor._id)]), 'student account learns only which of its own tutors teach in the classroom', r.data.classroomTutorIds)
+
+  console.log('\nJoining')
+  r = await http('POST', `/portal/classroom/sessions/${sOther._id}/join`, { user: t2User })
+  ok(r.status === 409 && r.data.code === 'not_in_rollout', 'a tutor outside the pilot keeps their usual link')
+  r = await http('POST', `/portal/classroom/sessions/${sFuture._id}/join`, { user: tUser })
+  ok(r.status === 409 && r.data.code === 'not_open_yet' && r.data.opensAt, 'a class two hours away is not open yet')
+  r = await http('POST', `/portal/classroom/sessions/${sNow._id}/join`, { user: t2User })
+  ok(r.status === 403 && r.data.code === 'not_yours', 'another tutor cannot join this class')
+  r = await http('POST', `/portal/classroom/sessions/${sNow._id}/join`, { user: s2User })
+  ok(r.status === 403, 'another student cannot join this class')
+  r = await http('POST', `/portal/classroom/sessions/${sAway._id}/join`, { user: tUser })
+  ok(r.status === 200, 'tutor can open a class for a student on leave (the student cannot)')
+
+  const tJoin = await http('POST', `/portal/classroom/sessions/${sNow._id}/join`, { user: tUser })
+  ok(tJoin.status === 200 && tJoin.data.url === 'wss://video.smoke.test', 'tutor joins: server url returned', tJoin.data)
+  let c = claims(tJoin.data.token)
+  ok(c.sub === `tutor:${tutor._id}` && c.video.room === `cls_${sNow._id}` && c.video.canPublish && c.video.canSubscribe && !c.video.hidden, 'tutor token: identity, room, full rights', c)
+  ok(tJoin.data.session.studentFirstName === 'Ahmed' && tJoin.data.video.height === 540 && tJoin.data.fallbackUrl.includes('meet.google'), 'session info, Standard video, Meet fallback')
+  ok(tJoin.data.features.aiMonitoring === false && tJoin.data.features.chat === true, 'no AI on this call; chat on')
+  ok(tJoin.data.lessonSession?._id === String(sNow._id) && tJoin.data.lessonSession.studentId.name === 'Ahmed Khan', 'tutor gets what the lesson-log form needs')
+  ok(lkCalls('createRoom').some(x => x[1] === `cls_${sNow._id}`), 'room created on the media server')
+  const md = JSON.parse(lk.rooms.get(`cls_${sNow._id}`))
+  ok(md.ai === null && md.tutor === `tutor:${tutor._id}` && md.names[`student:${ahmed._id}`] === 'Ahmed', 'room metadata: no AI, roles and names', md)
+
+  const sJoin = await http('POST', `/portal/classroom/sessions/${sNow._id}/join`, { user: sUser })
+  c = claims(sJoin.data.token)
+  ok(sJoin.status === 200 && c.sub === `student:${ahmed._id}` && c.video.canPublish && !sJoin.data.lobby, 'student account joins straight in (waiting room is for links)')
+  ok(!sJoin.data.lessonSession, 'the student gets no lesson-log fields')
+
+  const lJoin = await http('POST', '/class-links/student/HID503/classroom/join')
+  c = lJoin.data?.token ? claims(lJoin.data.token) : {}
+  ok(lJoin.status === 200 && lJoin.data.lobby === true && c.video?.canPublish === false && c.video?.canSubscribe === false, 'link joiner (hand-typed HID503) waits in the waiting room', lJoin.data)
+  ok(lJoin.data.fallbackUrl === 'https://meet.google.com/omar-link', 'link joiner\'s fallback is their own page link')
+  r = await http('GET', '/class-links/student/hid503/classroom')
+  ok(r.data.available && r.data.open && r.data.sessionId === String(sLink._id), 'student page sees the class now')
+
+  const obs = await http('POST', `/portal/classroom/sessions/${sNow._id}/join`, { user: qcm, body: { mode: 'listen' } })
+  c = claims(obs.data.token)
+  ok(obs.status === 200 && c.video.hidden === true && c.video.canPublish === false && c.sub === `obs:${qcm._id}`, 'QCM listens in hidden, cannot publish', c.video)
+  r = await http('POST', `/portal/classroom/sessions/${sNow._id}/join`, { user: admin, body: { mode: 'visible' } })
+  ok(r.status === 200 && claims(r.data.token).video.canPublish === true && !claims(r.data.token).video.hidden, 'admin can join visibly')
+
+  console.log('\nWebhook → attendance')
+  const room = `cls_${sNow._id}`
+  ok(await hook('participant_joined', room, `tutor:${tutor._id}`) === 200, 'signed webhook accepted')
+  let sess = await ClassSession.findById(sNow._id).lean()
+  ok(sess.status === 'started' && sess.tutorStartedAt, 'tutor in → class started')
+  ok(await hook('participant_joined', room, `student:${ahmed._id}`) === 200, 'student joined')
+  sess = await ClassSession.findById(sNow._id).lean()
+  ok(sess.attendance === 'on_time' && sess.actualStudentJoinTime, 'joined within 5 min → on time', sess.attendance)
+  const bad = await fetch(`${base}/classroom/webhook`, { method: 'POST', headers: { Authorization: 'nope' }, body: '{"event":"participant_joined"}' })
+  ok(bad.status === 401, 'unsigned webhook refused')
+
+  const lateTutor = await http('POST', `/portal/classroom/sessions/${sLate._id}/join`, { user: tUser })
+  await hook('participant_joined', lateTutor.data.room, `tutor:${tutor._id}`)
+  await hook('participant_joined', lateTutor.data.room, `student:${sara._id}`)
+  sess = await ClassSession.findById(sLate._id).lean()
+  ok(sess.attendance === 'late', 'joined 9 min after the start → late', sess.attendance)
+
+  console.log('\nIn the room (LiveKit token as the key)')
+  const linkRoom = lJoin.data.room
+  await http('POST', `/portal/classroom/sessions/${sLink._id}/join`, { user: tUser }).then(async (t) => {
+    await hook('participant_joined', linkRoom, `tutor:${tutor._id}`)
+    await hook('participant_joined', linkRoom, `student:${omar._id}`)
+    r = await http('GET', '/classroom/room/state', { bearer: t.data.token })
+    ok(r.status === 200 && r.data.waiting.length === 1 && r.data.waiting[0].identity === `student:${omar._id}`, 'tutor sees Omar waiting', r.data)
+    r = await http('GET', '/classroom/room/state', { bearer: lJoin.data.token })
+    ok(r.status === 200 && r.data.waiting.length === 0, 'the student does not see the waiting list')
+    r = await http('POST', '/classroom/room/admit', { bearer: lJoin.data.token, body: { identity: `student:${omar._id}` } })
+    ok(r.status === 403, 'a student cannot admit')
+    r = await http('POST', '/classroom/room/admit', { bearer: t.data.token, body: { identity: `student:${omar._id}` } })
+    const up = lkCalls('updateParticipant').at(-1)
+    ok(r.status === 200 && up && up[2] === `student:${omar._id}` && up[3].permission.canPublish === true, 'tutor admits → rights granted on the media server', up)
+    r = await http('GET', '/classroom/room/state', { bearer: t.data.token })
+    ok(r.data.waiting.length === 0, 'nobody waiting now')
+    r = await http('POST', '/classroom/room/chat', { bearer: lJoin.data.token, body: { text: 'my number is 0300 1234567 call me' } })
+    ok(r.status === 200 && !r.data.text.includes('1234567') && r.data.masked === true, 'chat: a phone number is hidden on the way', r.data)
+    const sent = lkCalls('sendData').at(-1)
+    ok(sent && sent[2].type === 'chat' && sent[3].topic === 'chat', 'chat relayed to the room')
+    r = await http('GET', '/classroom/room/state', { bearer: t.data.token })
+    ok(r.data.chat.length === 1 && r.data.chat[0].kind === 'student', 'chat history kept on the call')
+    r = await http('GET', '/classroom/room/state', { bearer: 'forged.token.here' })
+    ok(r.status === 401, 'a forged token is refused')
+  })
+
+  console.log('\nJob: missed, reopened as late, waiting alert')
+  const missedJoin = await http('POST', `/portal/classroom/sessions/${sMissed._id}/join`, { user: tUser })
+  await hook('participant_joined', missedJoin.data.room, `tutor:${tutor._id}`)
+  lk.present.set(missedJoin.data.room, [`tutor:${tutor._id}`])
+  const waitJoin = await http('POST', `/portal/classroom/sessions/${sWaiting._id}/join`, { user: sUser }).catch(() => null)
+  ok(waitJoin.status === 403, '(Ahmed\'s account cannot join Hana\'s class)')
+  const hanaUser = await mkUser('Hana Iqbal', 'student', { linkedStudentId: hana._id })
+  const hJoin = await http('POST', `/portal/classroom/sessions/${sWaiting._id}/join`, { user: hanaUser })
+  await hook('participant_joined', hJoin.data.room, `student:${hana._id}`)
+  lk.present.set(hJoin.data.room, [`student:${hana._id}`])
+  for (const rm of [`cls_${sNow._id}`, lateTutor.data.room, linkRoom]) lk.present.set(rm, [`tutor:${tutor._id}`])
+  lk.present.set(`cls_${sNow._id}`, [`tutor:${tutor._id}`, `student:${ahmed._id}`])
+  lk.present.set(lateTutor.data.room, [`tutor:${tutor._id}`, `student:${sara._id}`])
+  lk.present.set(linkRoom, [`tutor:${tutor._id}`, `student:${omar._id}`])
+
+  await runClassroomJobs()
+  sess = await ClassSession.findById(sMissed._id).lean()
+  ok(sess.status === 'missed' && sess.attendance === 'no_show', 'student never joined by 15 min → missed', sess)
+  let call = await ClassCall.findOne({ sessionId: sMissed._id }).lean()
+  ok(call.attendance.outcome === 'missed' && call.alerts.some(a => a.kind === 'student_absent'), 'call records the outcome and an alert')
+  ok(await Notification.countDocuments({ userId: tUser._id, type: 'session_missed' }) === 1, 'tutor notified of the missed class')
+  ok(lkCalls('sendData').some(x => x[1] === missedJoin.data.room && x[2].outcome === 'missed'), 'the room is told (tutor sees "marked missed")')
+  ok(await Notification.countDocuments({ type: 'classroom_alert', userId: qcm._id }) >= 1, 'monitors alerted')
+
+  call = await ClassCall.findOne({ sessionId: sWaiting._id }).lean()
+  ok(call.alerts.some(a => a.kind === 'tutor_late') && call.attendance.tutorLateAlertedAt, 'Hana waiting, tutor absent 7 min → tutor_late alert')
+  ok(await Notification.countDocuments({ userId: tUser._id, type: 'classroom_waiting' }) === 1, 'tutor told their student is waiting')
+  await runClassroomJobs()
+  ok(await Notification.countDocuments({ userId: tUser._id, type: 'classroom_waiting' }) === 1, 'the waiting alert is sent once')
+
+  await hook('participant_joined', missedJoin.data.room, `student:${zain._id}`)
+  sess = await ClassSession.findById(sMissed._id).lean()
+  ok(sess.status === 'started' && sess.attendance === 'late' && !sess.notes, 'Zain turns up after all → back to started, late', sess)
+
+  // The media server unreachable: the job must not read that as "everyone left".
+  await ClassCall.updateOne({ roomName: lateTutor.data.room }, { $set: { 'participants.$[].intervals.$[].joinedAt': new Date(Date.now() - 6 * 60_000) } })
+  lk.down = true
+  await runClassroomJobs()
+  lk.down = false
+  call = await ClassCall.findOne({ roomName: lateTutor.data.room }).lean()
+  ok(call.participants.filter(p => ['tutor', 'student'].includes(p.kind)).every(p => p.intervals.some(i => !i.leftAt)), 'media server down → nobody is marked as having left')
+
+  console.log('\nThe room closes')
+  await hook('participant_left', room, `student:${ahmed._id}`)
+  await hook('room_finished', room)
+  call = await ClassCall.findOne({ roomName: room }).lean()
+  ok(call.status === 'ended' && call.participants.every(p => p.intervals.every(i => i.leftAt)), 'call ended, every interval closed')
+  ok(typeof call.attendance.studentMinutes === 'number', 'minutes worked out')
+  ok(minutesPresent([{ joinedAt: new Date(0), leftAt: new Date(10 * 60_000) }, { joinedAt: new Date(5 * 60_000), leftAt: new Date(20 * 60_000) }, { joinedAt: new Date(30 * 60_000), leftAt: new Date(35 * 60_000) }]) === 25, 'overlapping intervals merge (0-20 + 30-35 = 25 min)')
+  r = await http('POST', `/portal/classroom/sessions/${sNow._id}/join`, { user: sUser })
+  ok(r.status === 200, 'a room that emptied inside the class window can be rejoined')
+
+  console.log('\nMonitor board, calls, report')
+  r = await http('GET', '/portal/classroom/live', { user: tUser })
+  ok(r.status === 403, 'tutor has no board')
+  r = await http('GET', '/portal/classroom/live', { user: qcm })
+  ok(r.status === 200 && r.data.rows.length === 7, 'QCM sees the pilot tutor\'s 7 classes this shift', r.data?.rows?.map(x => [x.student.name, x.state]))
+  const board = r.data
+  const rowOf = (sid) => board.rows.find(x => x.sessionId === String(sid._id || sid)) || { alerts: [] }
+  ok(rowOf(sWaiting).state === 'waiting' && rowOf(sWaiting).alerts.some(a => a.kind === 'tutor_late'), 'Hana\'s class: waiting, with its alert')
+  ok(rowOf(sFuture).state === 'upcoming', 'future class: upcoming')
+  ok(!board.rows.some(x => x.sessionId === String(sOther._id)), 'non-pilot tutor\'s class is not on the board')
+  r = await http('GET', '/portal/classroom/calls', { user: qcm })
+  ok(r.status === 200 && r.data.total >= 5, 'call history listed', r.data?.total)
+  r = await http('GET', `/portal/classroom/calls/${call._id}`, { user: qcm })
+  ok(r.status === 200 && r.data.transcript === null && r.data.summary === null && r.data.talk === null, 'report: no AI sections on a call without AI')
+  ok(r.data.participants.some(p => p.hidden), 'monitors see who listened in')
+  r = await http('GET', `/portal/classroom/calls/${call._id}`, { user: tUser })
+  ok(r.status === 200 && !r.data.participants.some(p => p.hidden), 'the tutor sees their own report, without the hidden observers')
+  r = await http('GET', `/portal/classroom/calls/${call._id}`, { user: t2User })
+  ok(r.status === 403, 'another tutor cannot see it')
+
+  console.log('\nThe AI pack')
+  process.env.CLASSROOM_FEATURES = 'all'
+  await http('PUT', '/portal/classroom/settings', { user: admin, body: { cryAlert: { sensitivity: 'high' }, silenceAlert: { minutes: 4 }, transcript: { liveCaptions: true } } })
+  r = await http('GET', '/portal/classroom/settings', { user: admin })
+  ok(r.data.catalog.length === 8 && r.data.settings.cryAlert.sensitivity === 'high', 'all eight features listed; switch now saved')
+  // A call created before the AI was paid for keeps its snapshot.
+  r = await ai(room, [{ type: 'transcript', chunkId: 'x1', identity: `tutor:${tutor._id}`, text: 'hello', at: Date.now() }])
+  ok(r.status === 200 && r.data.lines === 0, 'an older call without transcript ignores transcript events')
+
+  const aiSession = await mkSession(ahmed, -3)
+  const aj = await http('POST', `/portal/classroom/sessions/${aiSession._id}/join`, { user: tUser })
+  ok(aj.data.features.aiMonitoring === true && aj.data.features.captions === true, 'new call: AI badge and captions on')
+  const amd = JSON.parse(lk.rooms.get(aj.data.room))
+  ok(amd.ai.transcript && amd.ai.talk && amd.ai.silence.minutes === 4 && amd.ai.cry.threshold === 0.3, 'worker instructions in the room metadata', amd.ai)
+  await hook('participant_joined', aj.data.room, `tutor:${tutor._id}`)
+  await hook('participant_joined', aj.data.room, `student:${ahmed._id}`)
+
+  r = await ai(aj.data.room, [], 'wrong')
+  ok(r.status === 401, 'worker with the wrong secret refused')
+  const now = Date.now()
+  const batch = [
+    { type: 'transcript', chunkId: 'c1', identity: `tutor:${tutor._id}`, text: 'Assalamu alaikum Ahmed, open Qaida page five.', at: now - 60_000, durationMs: 4000, lang: 'en' },
+    { type: 'transcript', chunkId: 'c2', identity: `student:${ahmed._id}`, text: 'Walaikum assalam.', at: now - 50_000, durationMs: 1500 },
+    { type: 'talk', tutorSec: 40, studentSec: 15, overlapSec: 2, longestSilenceSec: 30 },
+    { type: 'alert', kind: 'crying', identity: `student:${ahmed._id}`, score: 0.71, at: now },
+  ]
+  r = await ai(aj.data.room, batch)
+  ok(r.status === 200 && r.data.lines === 2, 'two transcript lines stored', r.data)
+  r = await ai(aj.data.room, batch.slice(0, 2))
+  call = await ClassCall.findOne({ roomName: aj.data.room }).lean()
+  ok(call.transcriptLines === 2 && await ClassTranscriptLine.countDocuments({ callId: call._id }) === 2, 'a re-sent batch is not doubled')
+  ok(call.talk.tutorSec === 40 && call.talk.longestSilenceSec === 30, 'talk time recorded', call.talk)
+  ok(call.alerts.filter(a => a.kind === 'crying').length === 1, 'crying alert recorded')
+  const cryNotes = await Notification.countDocuments({ type: 'classroom_alert', 'payload.kind': 'crying' })
+  ok(cryNotes === 2, 'every monitor (admin and QCM) notified, nobody else', cryNotes)
+  await ai(aj.data.room, [{ type: 'alert', kind: 'crying', identity: `student:${ahmed._id}`, score: 0.8, at: now + 30_000 }])
+  call = await ClassCall.findOne({ roomName: aj.data.room }).lean()
+  ok(call.alerts.filter(a => a.kind === 'crying').length === 1, 'a second cry within 3 min is folded into the first')
+  await ai(aj.data.room, [{ type: 'alert', kind: 'teacher_silent', identity: `tutor:${tutor._id}`, durationSec: 250, at: now }])
+  await ai(aj.data.room, [{ type: 'alert', kind: 'teacher_silent', identity: `tutor:${tutor._id}`, durationSec: 300, at: now + 60_000 }])
+  call = await ClassCall.findOne({ roomName: aj.data.room }).lean()
+  ok(call.alerts.filter(a => a.kind === 'teacher_silent').length === 1, 'an ongoing silence is one alert')
+  await ai(aj.data.room, [{ type: 'alert_resolved', kind: 'teacher_silent', at: now + 120_000 }])
+  call = await ClassCall.findOne({ roomName: aj.data.room }).lean()
+  ok(call.alerts.find(a => a.kind === 'teacher_silent').resolvedAt, 'tutor spoke again → resolved')
+  ok(call.aiSeenAt, 'worker activity stamped (board shows AI on)')
+
+  r = await http('GET', `/portal/classroom/calls/${call._id}`, { user: admin })
+  ok(r.data.transcript.length === 2 && r.data.transcript[0].kind === 'tutor' && r.data.talk.tutorSec === 40, 'report: transcript and talk time', r.data.transcript)
+  const alert = r.data.alerts.find(a => a.kind === 'crying')
+  r = await http('POST', `/portal/classroom/calls/${call._id}/alerts/${alert.id}/ack`, { user: admin })
+  ok(r.status === 200, 'alert acknowledged')
+  r = await http('GET', '/portal/classroom/live', { user: admin })
+  ok(!r.data.rows.find(x => x.sessionId === String(aiSession._id)).alerts.some(a => a.kind === 'crying'), 'acknowledged alerts leave the board')
+  r = await http('POST', `/portal/classroom/calls/${call._id}/summary`, { user: admin })
+  ok(r.status === 200 && ['skipped', 'failed', 'ready'].includes(r.data.summary?.status), 'summary: handled without crashing (2 lines → skipped)', r.data)
+
+  r = await http('POST', '/classroom/room/end', { bearer: aj.data.token })
+  call = await ClassCall.findOne({ roomName: aj.data.room }).lean()
+  ok(r.status === 200 && call.status === 'ended' && lkCalls('deleteRoom').some(x => x[1] === aj.data.room), 'tutor ends the class for everyone')
+
+  console.log('\nTurned off again')
+  process.env.CLASSROOM_FEATURES = ''
+  r = await http('GET', '/portal/classroom/live', { user: admin })
+  ok(r.status === 404, 'board gone')
+  r = await ai(aj.data.room, batch)
+  ok(r.status === 200 && r.data.ignored === 'classroom_off', 'AI events ignored')
+  r = await http('GET', '/classroom/room/state', { bearer: aj.data.token })
+  ok(r.status === 404, 'in-room calls gone')
+} catch (err) {
+  fail++
+  console.error('\nCRASH', err)
+} finally {
+  server.close()
+  await mongoose.connection.dropDatabase()
+  await mongoose.disconnect()
+  console.log(`\n${pass} passed, ${fail} failed`)
+  process.exit(fail ? 1 : 0)
+}

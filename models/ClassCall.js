@@ -1,0 +1,120 @@
+import mongoose from 'mongoose'
+
+/**
+ * One class session's video call — the room `cls_<sessionId>` on the media
+ * server. Created at the first join, finished when the room closes. Holds what
+ * the classroom saw: who was in and when (attendance), what the AI noticed
+ * (alerts, talk time), and the summary. The transcript lines live in
+ * ClassTranscriptLine (one document each — a long class can have hundreds).
+ *
+ * `features` is a snapshot taken when the call was created, so changing a
+ * setting mid-class never half-applies to a class in progress.
+ */
+
+const intervalSchema = new mongoose.Schema({
+  joinedAt: { type: Date, required: true },
+  leftAt: { type: Date },
+}, { _id: false })
+
+const participantSchema = new mongoose.Schema({
+  identity: { type: String, required: true },
+  kind: { type: String, enum: ['tutor', 'student', 'observer', 'other'], required: true },
+  name: { type: String, default: '' },
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  // How they came in: the portal (logged in) or a /my-class link.
+  via: { type: String, enum: ['portal', 'link', ''], default: '' },
+  hidden: { type: Boolean, default: false },
+  // Waiting room: set when the tutor (or an observer) let them in. Null while
+  // waiting; a participant who never needed admitting has it set at join.
+  admittedAt: { type: Date },
+  admittedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  intervals: [intervalSchema],
+}, { _id: false })
+
+const alertSchema = new mongoose.Schema({
+  kind: { type: String, enum: ['crying', 'teacher_silent', 'tutor_late', 'student_absent', 'student_left'], required: true },
+  at: { type: Date, required: true },
+  identity: { type: String, default: '' },
+  score: { type: Number },
+  // Seconds the condition had lasted when the alert fired (silence, waiting…).
+  durationSec: { type: Number },
+  note: { type: String, default: '' },
+  resolvedAt: { type: Date },
+  ackAt: { type: Date },
+  ackBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+})
+
+// `id` is the browser's key for a message; the schema's own id virtual is off
+// so the stored field wins.
+const chatSchema = new mongoose.Schema({
+  id: String, from: String, name: String, kind: String, text: String, at: Date, masked: Boolean,
+}, { _id: false, id: false })
+
+const classCallSchema = new mongoose.Schema({
+  sessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'ClassSession', required: true, unique: true },
+  studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Student', required: true },
+  tutorId: { type: mongoose.Schema.Types.ObjectId, ref: 'TutorProfile', required: true },
+  roomName: { type: String, required: true, unique: true },
+
+  // waiting = created, nobody both-in yet · live = someone is in · ended = room closed
+  status: { type: String, enum: ['waiting', 'live', 'ended'], default: 'waiting' },
+  startedAt: { type: Date },
+  endedAt: { type: Date },
+  endedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+
+  // Copies of the class time, so the board and reports never need the session.
+  scheduledAt: { type: Date },
+  scheduledEndAt: { type: Date },
+
+  features: { type: mongoose.Schema.Types.Mixed, default: {} },
+
+  participants: [participantSchema],
+  tutorFirstJoinedAt: { type: Date },
+  studentFirstJoinedAt: { type: Date },
+
+  alerts: [alertSchema],
+
+  // What the attendance automation did to the session, for the report.
+  attendance: {
+    outcome: { type: String, enum: ['', 'on_time', 'late', 'missed'], default: '' },
+    markedAt: { type: Date },
+    studentMinutes: { type: Number },
+    tutorMinutes: { type: Number },
+    // Set once the job has sent the "student waiting, tutor not here" alert.
+    tutorLateAlertedAt: { type: Date },
+  },
+
+  // Talk time, from the AI worker's voice detection (seconds).
+  talk: {
+    tutorSec: { type: Number, default: 0 },
+    studentSec: { type: Number, default: 0 },
+    overlapSec: { type: Number, default: 0 },
+    longestSilenceSec: { type: Number, default: 0 },
+    updatedAt: { type: Date },
+  },
+
+  transcriptLines: { type: Number, default: 0 },
+
+  // Class chat, sent through the server so phone numbers are hidden on the way
+  // (utils/phoneMask.js). The last 500 messages.
+  chat: [chatSchema],
+
+  summary: {
+    status: { type: String, enum: ['', 'pending', 'ready', 'failed', 'skipped'], default: '' },
+    text: { type: String, default: '' },
+    points: [{ type: String }],
+    followUps: [{ type: String }],
+    generatedAt: { type: Date },
+    error: { type: String, default: '' },
+  },
+
+  // Last time the AI worker sent anything — the board shows "AI on" from it.
+  aiSeenAt: { type: Date },
+}, { timestamps: true })
+
+classCallSchema.index({ status: 1, scheduledAt: -1 })
+classCallSchema.index({ tutorId: 1, scheduledAt: -1 })
+classCallSchema.index({ studentId: 1, scheduledAt: -1 })
+classCallSchema.index({ scheduledAt: -1 })
+
+export default mongoose.model('ClassCall', classCallSchema)
