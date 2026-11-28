@@ -268,7 +268,7 @@ export async function joinSession(sessionId, who) {
     return c
   })
 
-  const metadata = { kind, via: who.via || 'portal', lobby, monitor: kind === 'observer', userId: who.user?._id ? String(who.user._id) : undefined }
+  const metadata = { kind, via: who.via || 'portal', lobby, monitor: kind === 'observer', hidden, userId: who.user?._id ? String(who.user._id) : undefined }
   const token = await livekit.mintToken({
     identity, name, room: call.roomName, metadata,
     canPublish: canPublish && !lobby,
@@ -404,6 +404,8 @@ export async function endFromRoom(caller) {
 
 const CHAT_MAX = 500
 export async function postChat(caller, text) {
+  // A silent listener posting would give them away: they may read, not write.
+  if (caller.meta?.hidden) throw new ClassroomError('listening', 'You are listening in unseen — join the class visibly to send messages', 403)
   const state = await loadState()
   if (state.settings.chat?.enabled === false) throw new ClassroomError('chat_off', 'Class chat is switched off', 403)
   const { maskPhoneNumbers } = await import('../utils/phoneMask.js')

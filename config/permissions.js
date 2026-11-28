@@ -82,10 +82,12 @@ export const PERMISSIONS = {
   liveboard: ['liveboard.view'],
 
   // Video classroom (only shown when paid for — config/classroom.js).
-  //   classroom.monitor  Live Classroom board, listen in / join a class, alerts,
-  //                      class reports and transcripts
+  //   classroom.monitor  Live Classroom board, alerts, class reports and transcripts
+  //   classroom.listen   join any class unseen to listen in (quality audit) — no
+  //                      permission from the tutor, who never sees the listener;
+  //                      also "Join" a class visibly. Needs classroom.monitor too.
   //   classroom.manage   classroom settings (rollout, thresholds, AI switches)
-  classroom: ['classroom.monitor', 'classroom.manage'],
+  classroom: ['classroom.monitor', 'classroom.listen', 'classroom.manage'],
 
   // Chat
   chat: ['chat.use'],
@@ -228,7 +230,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'notice.read', 'notice.create', 'notice.manage',
     'complaint.read', 'complaint.create', 'complaint.update', 'complaint.delete',
     'report.read', 'report.generate',
-    'liveboard.view', 'classroom.monitor', 'chat.use',
+    'liveboard.view', 'classroom.monitor', 'classroom.listen', 'chat.use',
     'schedule.read',
     'finance.read', 'finance.manage', 'revenue.read',
     'staff.read',
@@ -290,7 +292,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'report.read',
     'certificate.read', 'certificate.approve',
     'badge.read', 'badge.approve',
-    'liveboard.view', 'classroom.monitor', 'chat.use',
+    'liveboard.view', 'classroom.monitor', 'classroom.listen', 'chat.use',
     'leave.read', 'leave.review',
     'advance.read', 'advance.request',
     'student_progress.read', 'fee.read', 'fee.manage',
@@ -308,7 +310,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'complaint.read',
     'badge.read', 'badge.approve',
     'report.read',
-    'liveboard.view', 'classroom.monitor', 'chat.use',
+    'liveboard.view', 'classroom.monitor', 'classroom.listen', 'chat.use',
     'advance.read', 'advance.request',
     'student_progress.read', 'fee.read', 'fee.manage',
     'student.feedback_quality',

@@ -34,6 +34,8 @@ function fail(res, err, fallback = 'Server error') {
 
 const isMonitor = (req) => req.userPermissions?.has('classroom.monitor')
 const isManager = (req) => req.userPermissions?.has('classroom.manage')
+// Listening in (unseen) or joining a class you don't teach — a quality audit.
+const canListen = (req) => req.userPermissions?.has('classroom.monitor') && req.userPermissions?.has('classroom.listen')
 
 async function requireOn(res) {
   const state = await loadState()
@@ -68,6 +70,7 @@ export async function getConfig(req, res) {
       out.classroomTutorIds = [...new Set(slots.map(x => String(x.tutorId)))].filter(id => tutorInRollout(s, id))
     }
     out.canMonitor = Boolean(isMonitor(req) && state.features.monitor)
+    out.canListen = Boolean(canListen(req) && state.features.monitor)
     out.canManage = Boolean(isManager(req))
     res.json(out)
   } catch (err) { fail(res, err) }
@@ -120,8 +123,12 @@ export async function join(req, res) {
       who = { kind: 'student', user: req.user, via: 'portal' }
     } else if (req.user.linkedTutorId && String(session.tutorId) === String(req.user.linkedTutorId) && req.body?.mode !== 'listen') {
       who = { kind: 'tutor', user: req.user, via: 'portal' }
-    } else if (isMonitor(req) && state.features.monitor) {
+    } else if (canListen(req) && state.features.monitor) {
+      // No waiting room and no say from the tutor: a hidden listener is never
+      // shown to the tutor or the student (LiveKit hides them from the room).
       who = { kind: 'observer', user: req.user, via: 'portal', visible: req.body?.mode === 'visible' }
+    } else if (isMonitor(req) && state.features.monitor) {
+      return res.status(403).json({ error: 'You can see the board but not listen in to classes', code: 'no_listen' })
     } else {
       return res.status(403).json({ error: 'This is not your class', code: 'not_yours' })
     }

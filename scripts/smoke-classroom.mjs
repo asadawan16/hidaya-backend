@@ -126,13 +126,14 @@ function pktSlot(offsetMin, lengthMin = 30) {
 
 try {
   const roles = {}
-  for (const key of ['super_admin', 'admin', 'qcm', 'tutor', 'student']) {
+  for (const key of ['super_admin', 'admin', 'qcm', 'coordinator', 'tutor', 'student']) {
     roles[key] = await Role.create({ key, name: key, permissions: DEFAULT_ROLE_PERMISSIONS[key] || [], system: true })
   }
   let n = 0
   const mkUser = (name, role, extra = {}) => User.create({ email: `u${++n}@smoke.test`, password: 'Smoke@12345', displayName: name, roles: [roles[role]._id], ...extra })
   const admin = await mkUser('Ali Admin', 'admin')
   const qcm = await mkUser('Qamar QCM', 'qcm')
+  const coord = await mkUser('Cora Coordinator', 'coordinator') // board, but no listening in
   const tUser = await mkUser('Sana Tutor', 'tutor')
   const t2User = await mkUser('Bilal Tutor', 'tutor')
   const tutor = await TutorProfile.create({ tutorId: 'T01', userId: tUser._id, name: 'Sana Tutor', meetLink: 'https://meet.google.com/abc-defg-hij' })
@@ -238,6 +239,13 @@ try {
   ok(obs.status === 200 && c.video.hidden === true && c.video.canPublish === false && c.sub === `obs:${qcm._id}`, 'QCM listens in hidden, cannot publish', c.video)
   r = await http('POST', `/portal/classroom/sessions/${sNow._id}/join`, { user: admin, body: { mode: 'visible' } })
   ok(r.status === 200 && claims(r.data.token).video.canPublish === true && !claims(r.data.token).video.hidden, 'admin can join visibly')
+  r = await http('POST', `/portal/classroom/sessions/${sNow._id}/join`, { user: coord, body: { mode: 'listen' } })
+  ok(r.status === 403 && r.data.code === 'no_listen', 'a coordinator (board only, no classroom.listen) cannot listen in')
+  r = await http('GET', '/portal/classroom/config', { user: coord })
+  ok(r.data.canMonitor === true && r.data.canListen === false, 'config: coordinator monitors but cannot listen')
+  r = await http('GET', '/portal/classroom/config', { user: qcm })
+  ok(r.data.canListen === true, 'config: QCM can listen in')
+  ok(JSON.parse(claims(obs.data.token).metadata).hidden === true, 'the listener\'s token is marked hidden')
 
   console.log('\nWebhook → attendance')
   const room = `cls_${sNow._id}`
@@ -278,6 +286,10 @@ try {
     ok(sent && sent[2].type === 'chat' && sent[3].topic === 'chat', 'chat relayed to the room')
     r = await http('GET', '/classroom/room/state', { bearer: t.data.token })
     ok(r.data.chat.length === 1 && r.data.chat[0].kind === 'student', 'chat history kept on the call')
+    r = await http('POST', '/classroom/room/chat', { bearer: obs.data.token, body: { text: 'hello' } })
+    ok(r.status === 403 && r.data.code === 'listening', 'a hidden listener cannot post in the chat (it would give them away)')
+    r = await http('GET', '/classroom/room/state', { bearer: obs.data.token })
+    ok(r.status === 200 && Array.isArray(r.data.chat), 'a hidden listener can still read the chat')
     r = await http('GET', '/classroom/room/state', { bearer: 'forged.token.here' })
     ok(r.status === 401, 'a forged token is refused')
   })
@@ -388,7 +400,7 @@ try {
   ok(call.talk.tutorSec === 40 && call.talk.longestSilenceSec === 30, 'talk time recorded', call.talk)
   ok(call.alerts.filter(a => a.kind === 'crying').length === 1, 'crying alert recorded')
   const cryNotes = await Notification.countDocuments({ type: 'classroom_alert', 'payload.kind': 'crying' })
-  ok(cryNotes === 2, 'every monitor (admin and QCM) notified, nobody else', cryNotes)
+  ok(cryNotes === 3, 'every monitor (admin, QCM, coordinator) notified, nobody else', cryNotes)
   await ai(aj.data.room, [{ type: 'alert', kind: 'crying', identity: `student:${ahmed._id}`, score: 0.8, at: now + 30_000 }])
   call = await ClassCall.findOne({ roomName: aj.data.room }).lean()
   ok(call.alerts.filter(a => a.kind === 'crying').length === 1, 'a second cry within 3 min is folded into the first')
