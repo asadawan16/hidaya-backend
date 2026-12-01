@@ -13,7 +13,7 @@ import SalaryRecord from '../models/SalaryRecord.js'
 import SalaryIncrement from '../models/SalaryIncrement.js'
 import { logActivity } from '../utils/activityLogger.js'
 
-async function generateTutorId() {
+export async function generateTutorId() {
   const last = await TutorProfile.findOne({ tutorId: { $regex: /^T\d+$/ } })
     .sort({ tutorId: -1 })
     .select('tutorId')

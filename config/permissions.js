@@ -32,6 +32,10 @@ export const PERMISSIONS = {
   // learning.assign = send test links and see results (tutors: their own students).
   learning: ['learning.manage', 'learning.assign'],
 
+  // Tutor hiring pipeline (Phase 2 D6): hiring.read = the Hiring board;
+  // hiring.manage = move, edit, test logins, hire.
+  hiring: ['hiring.read', 'hiring.manage'],
+
   // Assessments / exams
   assessment: ['assessment.read', 'assessment.create', 'assessment.template_manage'],
 
@@ -234,6 +238,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'tutor.read', 'assignment.read',
     'lesson.read', 'lesson.settings', 'assessment.read',
     'learning.manage', 'learning.assign',
+    'hiring.read', 'hiring.manage',
     'notice.read', 'notice.create', 'notice.manage',
     'complaint.read', 'complaint.create', 'complaint.update', 'complaint.delete',
     'report.read', 'report.generate',
@@ -263,7 +268,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'enrollment.read', 'enrollment.update',
     'tutor.read', 'tutor.update',
     'assignment.read', 'assignment.manage',
-    'lesson.read', 'assessment.read', 'learning.assign',
+    'lesson.read', 'assessment.read', 'learning.assign', 'hiring.read',
     'schedule.read', 'schedule.manage',
     'notice.read', 'notice.create',
     'complaint.read', 'complaint.create',
@@ -289,7 +294,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   qci: [
     'student.read', 'tutor.read',
     'assignment.read', 'assignment.request',
-    'lesson.read', 'lesson.approve', 'learning.assign',
+    'lesson.read', 'lesson.approve', 'learning.assign', 'hiring.read',
     'assessment.read', 'assessment.create', 'assessment.template_manage',
     // QCI oversees the teaching schedule (manages tutors), so gets the full
     // session board + slot management, same surfaces as management roles.

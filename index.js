@@ -34,6 +34,9 @@ import portalAttendanceRoutes from './routes/portalAttendanceRoutes.js'
 import portalLessonRoutes from './routes/portalLessonRoutes.js'
 import portalLearningRoutes from './routes/portalLearningRoutes.js'
 import publicLearningRoutes from './routes/publicLearningRoutes.js'
+import portalHiringRoutes from './routes/portalHiringRoutes.js'
+import publicCareersRoutes from './routes/publicCareersRoutes.js'
+import { runHiringReminders } from './controllers/portalHiringController.js'
 import portalChatRoutes from './routes/portalChatRoutes.js'
 import portalNotificationRoutes from './routes/portalNotificationRoutes.js'
 import portalAssessmentRoutes from './routes/portalAssessmentRoutes.js'
@@ -174,6 +177,7 @@ app.use('/api/learning', rl(200)) // public test links (Phase 2 C1)
 // Satellite marketing sites (qurantutornow.com): price book + self-serve
 // checkout + trial form. Generous enough for a shared office IP, tight enough
 // that nobody can farm payment links.
+app.use('/api/public/careers', rl(10)) // careers form (Phase 2 D6) — before the general /api/public cap
 app.use('/api/public', rl(60))
 // In-room calls (chat, admit, state polls) and the AI worker's batches.
 app.use('/api/classroom', rl(1200))
@@ -199,6 +203,7 @@ app.use('/api/class-links', publicClassLinkRoutes)
 // Public (unauthenticated) — letter-joining test links, /test/<token>
 app.use('/api/learning', publicLearningRoutes)
 // Public (unauthenticated) — satellite marketing sites (qurantutornow.com)
+app.use('/api/public/careers', publicCareersRoutes)
 app.use('/api/public', publicCheckoutRoutes)
 // Public (self-authenticating) — video classroom: AI worker + in-room actions
 app.use('/api/classroom', classroomRoutes)
@@ -218,6 +223,7 @@ app.use('/api/portal/schedule', portalScheduleRoutes)
 app.use('/api/portal/attendance', portalAttendanceRoutes)
 app.use('/api/portal/lessons', portalLessonRoutes)
 app.use('/api/portal/learning', portalLearningRoutes)
+app.use('/api/portal/hiring', portalHiringRoutes)
 app.use('/api/portal/chat', portalChatRoutes)
 app.use('/api/portal/notifications', portalNotificationRoutes)
 app.use('/api/portal/assessments', portalAssessmentRoutes)
@@ -330,4 +336,8 @@ server.listen(PORT, () => {
   // the very first score of a student is silent.
   setTimeout(runRiskSweep, 2 * 60 * 1000)
   setInterval(runRiskSweep, 3 * 60 * 60 * 1000)
+
+  // Hiring: one "applicants waiting too long" note a day (after 9 AM PKT).
+  setTimeout(runHiringReminders, 3 * 60 * 1000)
+  setInterval(runHiringReminders, 60 * 60 * 1000)
 })
