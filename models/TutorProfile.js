@@ -53,6 +53,9 @@ const tutorProfileSchema = new mongoose.Schema({
   // Per-tutor override of the skill-level class capacity (null → use the
   // ScheduleConfig.skillCapacity value for this tutor's skillLevel).
   capacityOverride: { type: Number, default: null },
+  // Quality-control members (users who watch classes) responsible for this
+  // tutor: the Live Classroom board's "Assigned to me" filter.
+  qcUserIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   notes: { type: String, trim: true, default: '' },
 }, { timestamps: true })
 

@@ -1,4 +1,4 @@
-import { AccessToken, RoomServiceClient, WebhookReceiver, DataPacket_Kind } from 'livekit-server-sdk'
+import { AccessToken, RoomServiceClient, WebhookReceiver, DataPacket_Kind, TrackSource } from 'livekit-server-sdk'
 import { livekitConfig } from '../config/classroom.js'
 
 /**
@@ -94,6 +94,26 @@ export async function admitParticipant(room, identity, metadata) {
     })
   } catch (err) {
     throw wrap(err, 'Could not admit them — are they still waiting?')
+  }
+}
+
+/**
+ * Change what someone already in the room may do. `micOnly` limits publishing
+ * to the microphone (a whisper never shares a camera or a screen).
+ */
+export async function updatePermission(room, identity, { canPublish, canSubscribe = true, canPublishData = true, hidden, micOnly = false }) {
+  try {
+    await roomService().updateParticipant(room, identity, {
+      permission: {
+        canPublish: Boolean(canPublish),
+        canSubscribe,
+        canPublishData,
+        hidden: Boolean(hidden),
+        canPublishSources: canPublish && micOnly ? [TrackSource.MICROPHONE] : [],
+      },
+    })
+  } catch (err) {
+    throw wrap(err, 'Could not change their rights in the class')
   }
 }
 

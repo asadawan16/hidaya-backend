@@ -228,6 +228,10 @@ export async function updateTutor(req, res) {
     if (req.body.capacityOverride !== undefined) {
       tutor.capacityOverride = (req.body.capacityOverride === '' || req.body.capacityOverride == null) ? null : Number(req.body.capacityOverride)
     }
+    // QC members for this tutor — only real, active users who watch classes.
+    if (Array.isArray(req.body.qcUserIds)) {
+      tutor.qcUserIds = await qcMembersFrom(req.body.qcUserIds)
+    }
 
     await tutor.save()
 
@@ -249,6 +253,16 @@ export async function updateTutor(req, res) {
     console.error('Update tutor error:', err)
     res.status(500).json({ error: 'Server error' })
   }
+}
+
+// Keep only ids of active users whose roles hold classroom.monitor.
+async function qcMembersFrom(ids) {
+  const clean = [...new Set(ids.map(String).filter(id => /^[a-f0-9]{24}$/i.test(id)))]
+  if (!clean.length) return []
+  const { default: Role } = await import('../models/Role.js')
+  const roles = await Role.find({ permissions: 'classroom.monitor' }).select('_id').lean()
+  const users = await User.find({ _id: { $in: clean }, status: 'active', roles: { $in: roles.map(r => r._id) } }).select('_id').lean()
+  return users.map(u => u._id)
 }
 
 export async function deleteTutor(req, res) {

@@ -14,6 +14,9 @@ import mongoose from 'mongoose'
 const intervalSchema = new mongoose.Schema({
   joinedAt: { type: Date, required: true },
   leftAt: { type: Date },
+  // Why it closed, when we know: 'idle' = a listener signed out for not moving
+  // the pointer (QC activity counts these).
+  leftReason: { type: String, enum: ['idle'] },
 }, { _id: false })
 
 const participantSchema = new mongoose.Schema({
@@ -40,8 +43,12 @@ const alertSchema = new mongoose.Schema({
   durationSec: { type: Number },
   note: { type: String, default: '' },
   resolvedAt: { type: Date },
+  // The first acknowledgement (kept for older readers)…
   ackAt: { type: Date },
   ackBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  // …and everyone's: an alert stays on each monitor's board until THEY have
+  // seen it, so one person's "Seen" never hides it from the others.
+  acks: [{ _id: false, by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, at: Date }],
 })
 
 // `id` is the browser's key for a message; the schema's own id virtual is off
@@ -82,6 +89,8 @@ const classCallSchema = new mongoose.Schema({
     tutorMinutes: { type: Number },
     // Set once the job has sent the "student waiting, tutor not here" alert.
     tutorLateAlertedAt: { type: Date },
+    // The tutor's own punctuality, from their first join.
+    tutorOutcome: { type: String, enum: ['', 'on_time', 'late'], default: '' },
   },
 
   // Talk time, from the AI worker's voice detection (seconds).
@@ -107,6 +116,9 @@ const classCallSchema = new mongoose.Schema({
     generatedAt: { type: Date },
     error: { type: String, default: '' },
   },
+
+  // A listener speaking to the tutor alone ("Talk to teacher"), each time.
+  whispers: [{ _id: false, userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, identity: String, startedAt: Date, endedAt: Date }],
 
   // Last time the AI worker sent anything — the board shows "AI on" from it.
   aiSeenAt: { type: Date },

@@ -301,6 +301,8 @@ export async function joinSession(sessionId, who) {
     video: preset,
     features: clientFeatures(call.features, state.settings),
     fallbackUrl: kind === 'observer' ? '' : fallbackUrlOf(session),
+    // A listener's browser signs them out after this long without a touch.
+    monitor: kind === 'observer' ? { idleMinutes: state.settings.monitor?.idleMinutes ?? 5 } : undefined,
     // The tutor logs the lesson from the classroom's after-class screen with the
     // portal's own Complete Session form, which reads these fields.
     lessonSession: kind === 'tutor' ? {
@@ -325,6 +327,7 @@ function clientFeatures(f = {}, settings) {
     // Shown as a badge in the room: families and tutors are told the class is
     // being analysed, never left to find out.
     aiMonitoring: Boolean(f.ai),
+    whisper: Boolean(f.whisper && settings.whisper?.enabled !== false),
   }
 }
 
@@ -402,6 +405,60 @@ export async function endFromRoom(caller) {
   return { ok: true }
 }
 
+/**
+ * A listener left the class open without touching it: the browser asked
+ * "Still listening?" and got no answer. Close their time in the class now
+ * (marked idle, for the QC activity report) and take them out of the room.
+ */
+export async function leaveIdle(caller) {
+  if (caller.kind !== 'observer') throw new ClassroomError('forbidden', 'Only a listener can be signed out for being idle', 403)
+  await withRoomLock(caller.room, async () => {
+    const call = await ClassCall.findById(caller.call._id)
+    const p = call?.participants.find(x => x.identity === caller.identity)
+    const open = p?.intervals.find(i => !i.leftAt)
+    if (!open) return
+    open.leftAt = new Date()
+    open.leftReason = 'idle'
+    await call.save()
+    pingMonitors(call)
+  })
+  await livekit.removeParticipant(caller.call.roomName, caller.identity)
+  return { ok: true }
+}
+
+/**
+ * "Talk to teacher": a listener speaks to the tutor alone. The media server
+ * lets them publish their microphone (nothing else); their browser then allows
+ * only the tutor to subscribe to it, and the student's page never plays a
+ * listener's audio. `on: false` takes the right away again.
+ */
+export async function whisper(caller, on) {
+  if (caller.kind !== 'observer' || !caller.meta?.monitor) throw new ClassroomError('forbidden', 'Only someone listening in can talk to the teacher', 403)
+  const state = await loadState()
+  if (!state.features.whisper) throw new ClassroomError('whisper_off', 'Talking to the teacher is switched off', 403)
+  const call = caller.call
+  if (call.status === 'ended') throw new ClassroomError('closed', 'This class is not live', 410)
+  const tutorIdentity = `${IDENTITY_PREFIX.tutor}${call.tutorId}`
+  const wasHidden = Boolean(caller.meta?.hidden)
+  if (on) {
+    await livekit.updatePermission(call.roomName, caller.identity, { canPublish: true, hidden: false, micOnly: true })
+  } else {
+    // Back to how they joined: hidden and silent, or visible with full rights.
+    await livekit.updatePermission(call.roomName, caller.identity, { canPublish: !wasHidden, hidden: wasHidden })
+  }
+  const p = call.participants.find(x => x.identity === caller.identity)
+  await livekit.sendRoomData(call.roomName, { type: 'whisper', on: Boolean(on), from: caller.identity, name: p?.name || 'Supervisor' }, { topic: 'whisper', to: [tutorIdentity, caller.identity] })
+  await withRoomLock(caller.room, async () => {
+    const c = await ClassCall.findById(call._id)
+    if (!c) return
+    const open = c.whispers.find(w => w.identity === caller.identity && !w.endedAt)
+    if (on && !open) c.whispers.push({ userId: caller.meta?.userId, identity: caller.identity, startedAt: new Date() })
+    if (!on && open) open.endedAt = new Date()
+    await c.save()
+  })
+  return { ok: true, on: Boolean(on), tutor: tutorIdentity }
+}
+
 const CHAT_MAX = 500
 export async function postChat(caller, text) {
   // A silent listener posting would give them away: they may read, not write.
@@ -468,7 +525,15 @@ export async function recordJoin(call, identity, kind, at, name) {
 
   if (!call.startedAt) call.startedAt = at
   if (call.status !== 'live') { call.status = 'live'; call.endedAt = undefined }
-  if (kind === 'tutor' && !call.tutorFirstJoinedAt) call.tutorFirstJoinedAt = at
+  if (kind === 'tutor' && !call.tutorFirstJoinedAt) {
+    call.tutorFirstJoinedAt = at
+    // The tutor's punctuality: same "late after" rule as the student's.
+    if (call.scheduledAt) {
+      const { settings } = await loadState()
+      const lateAfter = settings.attendance?.lateAfterMinutes ?? 5
+      call.attendance.tutorOutcome = at.getTime() > call.scheduledAt.getTime() + lateAfter * 60_000 ? 'late' : 'on_time'
+    }
+  }
   const firstStudentJoin = kind === 'student' && !call.studentFirstJoinedAt
   if (firstStudentJoin) call.studentFirstJoinedAt = at
   await call.save()
@@ -546,6 +611,11 @@ const MISSED_NOTE = 'Marked missed by the classroom: the student did not join.'
 
 /** Merge a participant's intervals (clipped to [from, to]) → minutes present. */
 export function minutesPresent(intervals, from, to, now = new Date()) {
+  return Math.round(msPresent(intervals, from, to, now) / 60_000)
+}
+
+/** Same, in milliseconds. */
+export function msPresent(intervals, from, to, now = new Date()) {
   const spans = intervals
     .map(i => [new Date(i.joinedAt).getTime(), new Date(i.leftAt || now).getTime()])
     .map(([a, b]) => [Math.max(a, from ?? a), Math.min(b, to ?? b)])
@@ -556,7 +626,7 @@ export function minutesPresent(intervals, from, to, now = new Date()) {
     if (curB == null || a > curB) { if (curB != null) total += curB - curA; curA = a; curB = b } else curB = Math.max(curB, b)
   }
   if (curB != null) total += curB - curA
-  return Math.round(total / 60_000)
+  return total
 }
 
 /** The room closed (or was ended): close intervals, minutes, summary. Idempotent. */

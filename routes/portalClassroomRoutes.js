@@ -3,7 +3,7 @@ import { portalAuth, requirePermission } from '../middleware/portalAuth.js'
 import { denyStudentAccounts } from '../middleware/studentScope.js'
 import {
   getConfig, getMine, join, getLive, listCalls, getCall, regenerateSummary, ackAlert, endCall,
-  getSettings, updateSettings, studentCalls,
+  getSettings, updateSettings, studentCalls, qcActivity, qcMembers,
 } from '../controllers/portalClassroomController.js'
 
 // The video classroom, portal side. Joining is open to any signed-in user but
@@ -25,6 +25,8 @@ router.post('/calls/:id/alerts/:alertId/ack', requirePermission('classroom.monit
 router.post('/calls/:id/end', requirePermission('classroom.monitor'), denyStudentAccounts, endCall)
 router.get('/students/:id/calls', requirePermission('classroom.monitor'), denyStudentAccounts, studentCalls)
 
+router.get('/qc-activity', requirePermission('classroom.monitor'), denyStudentAccounts, qcActivity)
+router.get('/qc-members', denyStudentAccounts, qcMembers)
 router.get('/settings', requirePermission('classroom.manage'), denyStudentAccounts, getSettings)
 router.put('/settings', requirePermission('classroom.manage'), denyStudentAccounts, updateSettings)
 

@@ -40,6 +40,20 @@ const classroomSettingsSchema = new mongoose.Schema({
     tutorLateMinutes: { type: Number, default: 5, min: 1, max: 30 },
   },
 
+  // The Live Classroom board and quality-control listening.
+  monitor: {
+    // A listener who doesn't touch the mouse/keyboard for this long is asked
+    // "Still listening?" and signed out of the class a minute later.
+    idleMinutes: { type: Number, default: 5, min: 1, max: 30 },
+    // The board's siren sounds once a student has waited this long with no tutor.
+    sirenAfterMinutes: { type: Number, default: 0, min: 0, max: 30 },
+  },
+
+  // A listener speaking to the tutor alone (the student hears nothing).
+  whisper: {
+    enabled: { type: Boolean, default: true },
+  },
+
   silenceAlert: {
     enabled: { type: Boolean, default: true },
     minutes: { type: Number, default: 3, min: 1, max: 20 },

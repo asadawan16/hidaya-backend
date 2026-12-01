@@ -5,11 +5,12 @@ import ClassTranscriptLine from '../models/ClassTranscriptLine.js'
 import ClassroomSettings from '../models/ClassroomSettings.js'
 import Student from '../models/Student.js'
 import TutorProfile from '../models/TutorProfile.js'
+import User from '../models/User.js'
 import { isStudentAccount } from '../middleware/studentScope.js'
 import { entitledCatalog, entitledFeatures, livekitConfigured, aiSecret, VIDEO_PRESETS } from '../config/classroom.js'
 import {
   loadState, joinSession, tutorInRollout, sessionTimes, joinWindow, ClassroomError,
-  generateSummary, finishCall, pingMonitors,
+  generateSummary, finishCall, pingMonitors, msPresent, minutesPresent, usersWithPermission,
 } from '../services/classroom.js'
 import * as livekit from '../services/livekit.js'
 import { currentShiftDate } from './portalScheduleController.js'
@@ -168,6 +169,38 @@ function alertView(a) {
   return { id: String(a._id), kind: a.kind, at: a.at, score: a.score, durationSec: a.durationSec, resolvedAt: a.resolvedAt, ackAt: a.ackAt }
 }
 
+// Has this person said "Seen" to the alert? Alerts acknowledged before the
+// per-person list existed count as seen by everyone, as they did then.
+function ackedBy(alert, userId) {
+  if (alert.acks?.length) return alert.acks.some(x => String(x.by) === String(userId))
+  return Boolean(alert.ackAt)
+}
+
+// A listener counts as having looked at the class after this much time in it.
+const SEEN_AFTER_MS = 30_000
+
+/** Who from quality control has been in this class long enough to count, and since when. */
+function seenOf(call) {
+  const by = []
+  let at = null
+  for (const p of call?.participants || []) {
+    if (p.kind !== 'observer' || msPresent(p.intervals || []) < SEEN_AFTER_MS) continue
+    by.push(p.name || 'Observer')
+    const first = Math.min(...p.intervals.map(i => new Date(i.joinedAt).getTime())) + SEEN_AFTER_MS
+    if (at == null || first < at) at = first
+  }
+  return by.length ? { at: new Date(at).toISOString(), by } : null
+}
+
+/** When the student came in (waiting room included) while the tutor is not there; else null. */
+function studentWaitingSince(call) {
+  const people = call?.participants || []
+  const open = (p) => (p.intervals || []).filter(i => !i.leftAt)
+  if (people.some(p => p.kind === 'tutor' && open(p).length)) return null
+  const since = people.filter(p => p.kind === 'student').flatMap(p => open(p).map(i => new Date(i.joinedAt).getTime()))
+  return since.length ? new Date(Math.min(...since)).toISOString() : null
+}
+
 // GET /live — every classroom class of the shift in progress, with what's happening.
 export async function getLive(req, res) {
   try {
@@ -181,10 +214,11 @@ export async function getLive(req, res) {
     if (s.rollout !== 'all') q.tutorId = { $in: s.pilotTutorIds || [] }
     const sessions = await ClassSession.find(q)
       .populate('studentId', 'name rollNo')
-      .populate('tutorId', 'name')
+      .populate('tutorId', 'name qcUserIds')
       .populate('slotId', 'track')
       .lean()
     const calls = await ClassCall.find({ sessionId: { $in: sessions.map(x => x._id) } }).lean()
+    const me = String(req.user._id)
     const byId = new Map(calls.map(c => [String(c.sessionId), c]))
     const now = Date.now()
     const rows = sessions.map(session => {
@@ -202,7 +236,13 @@ export async function getLive(req, res) {
         startsAt: t ? new Date(t.startMs).toISOString() : null,
         endsAt: t ? new Date(t.endMs).toISOString() : null,
         present: presentOf(call),
-        alerts: (call?.alerts || []).filter(a => !a.ackAt).slice(-5).map(alertView),
+        alerts: (call?.alerts || []).filter(a => !ackedBy(a, me)).slice(-5).map(alertView),
+        // The tutor is quiet right now (stays until the AI hears them again).
+        silent: Boolean(call?.alerts?.some(a => a.kind === 'teacher_silent' && !a.resolvedAt)),
+        assignedToMe: (session.tutorId?.qcUserIds || []).some(id => String(id) === me),
+        seen: seenOf(call),
+        studentWaitingSince: studentWaitingSince(call),
+        tutorOutcome: call?.attendance?.tutorOutcome || '',
         talk: call?.features?.talk_time ? call.talk : null,
         transcriptLines: call?.transcriptLines || 0,
         aiActive: Boolean(call?.aiSeenAt && now - new Date(call.aiSeenAt).getTime() < 2 * 60_000),
@@ -214,7 +254,10 @@ export async function getLive(req, res) {
     const order = { live: 0, waiting_admit: 1, waiting: 1, late: 2, upcoming: 3, ended: 4, missed: 5 }
     rows.sort((a, b) => (order[a.state] - order[b.state]) || String(a.startsAt).localeCompare(String(b.startsAt)))
     const counts = rows.reduce((m, r) => { m[r.state] = (m[r.state] || 0) + 1; return m }, {})
-    res.json({ shift, rows, counts, features: state.features, now: new Date().toISOString() })
+    res.json({
+      shift, rows, counts, features: state.features, now: new Date().toISOString(),
+      monitor: { sirenAfterMinutes: s.monitor?.sirenAfterMinutes ?? 0 },
+    })
   } catch (err) { fail(res, err) }
 }
 
@@ -329,11 +372,21 @@ export async function regenerateSummary(req, res) {
 export async function ackAlert(req, res) {
   try {
     const state = await requireOn(res); if (!state) return
-    const r = await ClassCall.updateOne(
-      { _id: req.params.id, 'alerts._id': req.params.alertId },
-      { $set: { 'alerts.$.ackAt': new Date(), 'alerts.$.ackBy': req.user._id } },
+    if (!/^[a-f0-9]{24}$/i.test(req.params.id) || !/^[a-f0-9]{24}$/i.test(req.params.alertId)) return res.status(404).json({ error: 'Alert not found' })
+    const now = new Date()
+    const found = await ClassCall.findOne({ _id: req.params.id, 'alerts._id': req.params.alertId }).select('alerts.$').lean()
+    if (!found) return res.status(404).json({ error: 'Alert not found' })
+    const a = found.alerts[0]
+    // Each monitor's own "Seen"; the first one also fills the old single fields.
+    const set = a.ackAt ? {} : { 'alerts.$.ackAt': now, 'alerts.$.ackBy': req.user._id }
+    if (a.ackAt && !a.acks?.length && a.ackBy) {
+      // Older alert acknowledged before the list existed: start the list with that person.
+      await ClassCall.updateOne({ _id: req.params.id, 'alerts._id': req.params.alertId }, { $push: { 'alerts.$.acks': { by: a.ackBy, at: a.ackAt } } })
+    }
+    await ClassCall.updateOne(
+      { _id: req.params.id, alerts: { $elemMatch: { _id: req.params.alertId, 'acks.by': { $ne: req.user._id } } } },
+      { ...(Object.keys(set).length ? { $set: set } : {}), $push: { 'alerts.$.acks': { by: req.user._id, at: now } } },
     )
-    if (!r.matchedCount) return res.status(404).json({ error: 'Alert not found' })
     const call = await ClassCall.findById(req.params.id).select('sessionId status').lean()
     if (call) pingMonitors(call)
     res.json({ ok: true })
@@ -372,6 +425,8 @@ function settingsView(s) {
     talkTime: o.talkTime,
     transcript: o.transcript,
     summary: o.summary,
+    monitor: { idleMinutes: o.monitor?.idleMinutes ?? 5, sirenAfterMinutes: o.monitor?.sirenAfterMinutes ?? 0 },
+    whisper: { enabled: o.whisper?.enabled !== false },
     updatedAt: o.updatedAt,
   }
 }
@@ -444,6 +499,11 @@ export async function updateSettings(req, res) {
       if (typeof b.transcript.tutorsSeeOwn === 'boolean') s.transcript.tutorsSeeOwn = b.transcript.tutorsSeeOwn
     }
     if (ent.has('summary') && typeof b.summary?.enabled === 'boolean') s.summary.enabled = b.summary.enabled
+    if (ent.has('whisper') && typeof b.whisper?.enabled === 'boolean') s.whisper.enabled = b.whisper.enabled
+    if (ent.has('monitor') && b.monitor) {
+      const idle = int(b.monitor.idleMinutes, 1, 30); if (idle != null) s.monitor.idleMinutes = idle
+      const siren = int(b.monitor.sirenAfterMinutes, 0, 30); if (siren != null) s.monitor.sirenAfterMinutes = siren
+    }
     s.updatedBy = req.user._id
     await s.save()
     await logActivity({ level: 'info', category: 'classroom', action: 'classroom_settings', message: `Classroom settings changed by ${req.user.displayName || req.user.email}`, req })
@@ -461,5 +521,82 @@ export async function studentCalls(req, res) {
     if (!student) return res.status(404).json({ error: 'Student not found' })
     req.query.studentId = req.params.id
     return listCalls(req, res)
+  } catch (err) { fail(res, err) }
+}
+
+// ── Quality control ────────────────────────────────────────────────────────
+
+const DAY_MS = 86_400_000
+const PKT_MS = 5 * 3_600_000
+const isoDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : null)
+
+// GET /qc-activity?from=YYYY-MM-DD&to=YYYY-MM-DD — per listener: minutes in
+// classes (hidden / visible), classes, idle sign-outs and alerts they saw.
+// Dates are Pakistan days; at most 92 of them; the last 7 by default.
+export async function qcActivity(req, res) {
+  try {
+    const state = await requireOn(res); if (!state) return
+    if (!state.features.monitor) return res.status(404).json({ error: 'Not found', code: 'classroom_off' })
+    const today = new Date(Date.now() + PKT_MS).toISOString().slice(0, 10)
+    const to = isoDay(req.query.to) || today
+    let from = isoDay(req.query.from) || new Date(Date.parse(to) - 6 * DAY_MS).toISOString().slice(0, 10)
+    if (from > to) from = to
+    if (Date.parse(to) - Date.parse(from) > 91 * DAY_MS) from = new Date(Date.parse(to) - 91 * DAY_MS).toISOString().slice(0, 10)
+    const start = new Date(Date.parse(`${from}T00:00:00Z`) - PKT_MS)
+    const end = new Date(Date.parse(`${to}T00:00:00Z`) + DAY_MS - PKT_MS)
+
+    const calls = await ClassCall.find({
+      scheduledAt: { $gte: start, $lt: end },
+      $or: [{ 'participants.kind': 'observer' }, { 'alerts.acks.0': { $exists: true } }],
+    }).select('participants alerts').lean()
+
+    const rows = new Map()
+    const rowFor = (id) => {
+      const k = String(id)
+      if (!rows.has(k)) rows.set(k, { userId: k, minutes: 0, hiddenMinutes: 0, visibleMinutes: 0, classes: new Set(), visits: 0, idleSignOuts: 0, alertsSeen: 0, lastAt: null })
+      return rows.get(k)
+    }
+    for (const call of calls) {
+      for (const p of call.participants || []) {
+        if (p.kind !== 'observer' || !p.userId || !p.intervals?.length) continue
+        const r = rowFor(p.userId)
+        const mins = minutesPresent(p.intervals)
+        r.minutes += mins
+        if (p.hidden) r.hiddenMinutes += mins; else r.visibleMinutes += mins
+        r.classes.add(String(call._id))
+        r.visits += p.intervals.length
+        r.idleSignOuts += p.intervals.filter(i => i.leftReason === 'idle').length
+        const last = Math.max(...p.intervals.map(i => new Date(i.leftAt || i.joinedAt).getTime()))
+        if (!r.lastAt || last > r.lastAt) r.lastAt = last
+      }
+      for (const a of call.alerts || []) for (const ack of a.acks || []) if (ack.by) rowFor(ack.by).alertsSeen++
+    }
+
+    // Everyone who can listen in is listed, so a quiet week shows as zero.
+    const listeners = await usersWithPermission('classroom.listen')
+    for (const u of listeners) rowFor(u._id)
+    const users = await User.find({ _id: { $in: [...rows.keys()] } }).select('displayName email').lean()
+    const names = new Map(users.map(u => [String(u._id), u.displayName || u.email || 'User']))
+    const out = [...rows.values()]
+      .filter(r => names.has(r.userId))
+      .map(r => ({
+        ...r, name: names.get(r.userId), classes: r.classes.size,
+        lastAt: r.lastAt ? new Date(r.lastAt).toISOString() : null,
+        // Mistakes pointed out in lessons arrive with lesson marking (Phase 2 stage 3).
+        mistakesPointed: null,
+      }))
+      .sort((a, b) => b.minutes - a.minutes || a.name.localeCompare(b.name))
+    res.json({ from, to, rows: out })
+  } catch (err) { fail(res, err) }
+}
+
+// GET /qc-members — people who watch classes, for "QC members" on a tutor.
+export async function qcMembers(req, res) {
+  try {
+    const state = await requireOn(res); if (!state) return
+    if (!state.features.monitor) return res.status(404).json({ error: 'Not found', code: 'classroom_off' })
+    if (!(req.userPermissions?.has('tutor.update') || isManager(req))) return res.status(403).json({ error: 'Not allowed' })
+    const users = await usersWithPermission('classroom.monitor')
+    res.json(users.map(u => ({ id: String(u._id), name: u.displayName || 'User' })).sort((a, b) => a.name.localeCompare(b.name)))
   } catch (err) { fail(res, err) }
 }
