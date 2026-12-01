@@ -11,6 +11,7 @@ import { emitToLiveBoard, emitToAll } from '../config/socket.js'
 import { SHIFT_WRAP_HOUR } from '../utils/shiftWindow.js'
 import { DST_SHIFT_MINUTES, shiftSlotTime, shiftSessionTime } from '../utils/dstShift.js'
 import ClassCall from '../models/ClassCall.js'
+import { prepareLesson, afterLessonSaved, LessonError } from '../services/lessonFlow.js'
 
 // A started class is auto-completed once it has run this many minutes past its
 // scheduled start (classes are ~30 min, so 50 min means it's clearly over-running
@@ -681,7 +682,11 @@ export async function completeSession(req, res) {
       return res.status(400).json({ error: 'This class has not started yet — you cannot complete a future class.' })
     }
 
-    const { attendance, attendanceTouched, actualStudentJoinTime, notes, lesson } = req.body
+    const { attendance, attendanceTouched, actualStudentJoinTime, notes, lesson, lessonChoice } = req.body
+    // Structured (Phase 2) lessons are checked and counted before anything changes.
+    const prepared = lesson && lesson.items?.length > 0 ? await prepareLesson(lesson, { userId: req.user?._id }) : null
+    if (prepared && !prepared.items.length) return res.status(400).json({ error: 'Add what was read in this class' })
+    if (typeof lessonChoice === 'string' && lessonChoice.trim()) session.lessonChoice = lessonChoice.trim().slice(0, 40)
 
     // Logging a lesson for a class that is already completed keeps its first
     // completion time.
@@ -702,7 +707,9 @@ export async function completeSession(req, res) {
       if (endMs != null) session.computedDuration = Math.max(0, Math.round((endMs - joinedAt.getTime()) / 60000))
     }
 
-    if (lesson && lesson.items?.length > 0) {
+    let savedEntry = null
+    let firstSave = false
+    if (prepared) {
       const LessonEntry = (await import('../models/LessonEntry.js')).default
       const fields = {
         studentId: session.studentId,
@@ -711,9 +718,9 @@ export async function completeSession(req, res) {
         classStart: session.scheduledStart,
         classEnd: session.scheduledEnd,
         kind: lesson.kind || 'daily',
-        items: lesson.items,
         customText: lesson.customText || '',
         notes: lesson.notes || '',
+        ...prepared,
       }
       // One lesson per class: logging it again (the unlogged prompt, a second tab,
       // a retry) updates the entry already there instead of adding another.
@@ -724,15 +731,18 @@ export async function completeSession(req, res) {
         await entry.save()
       } else {
         entry = await LessonEntry.create({ sessionId: session._id, ...fields })
+        firstSave = true
       }
       session.lessonEntryId = entry._id
       session.needsLessonLog = false
+      savedEntry = entry
     } else if (!session.lessonEntryId) {
       // Completed without a lesson — keep asking the tutor for it.
       session.needsLessonLog = true
     }
 
     await session.save()
+    if (savedEntry) await afterLessonSaved(savedEntry, { isNew: firstSave, userId: req.user?._id })
 
     emitToLiveBoard('live_board_changed', { action: 'completed', sessionId: session._id })
 
@@ -747,6 +757,7 @@ export async function completeSession(req, res) {
 
     res.json(session)
   } catch (err) {
+    if (err instanceof LessonError) return res.status(err.status).json({ error: err.message })
     console.error('Complete session error:', err)
     res.status(500).json({ error: 'Server error' })
   }

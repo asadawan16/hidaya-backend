@@ -24,11 +24,13 @@ export function summarizeLesson(lesson) {
   if (!lesson) return ''
   if (lesson.customText?.trim()) return lesson.customText.trim()
   const parts = (lesson.items || []).map(it => {
+    // A structured (Phase 2) item carries its own label in `ayah` ("Al-Baqarah 1–5").
+    if (it.ref?.kind && !it.curriculumItemId?.label) return `${it.ayah || ''}${it.portion ? ` (${it.portion})` : ''}`.trim()
     const label = it.curriculumItemId?.label || ''
     const range = []
     if (it.fromPage || it.toPage) range.push(`p${it.fromPage || '?'}${it.toPage && it.toPage !== it.fromPage ? `–${it.toPage}` : ''}`)
     if (it.fromLine || it.toLine) range.push(`L${it.fromLine || '?'}${it.toLine && it.toLine !== it.fromLine ? `–${it.toLine}` : ''}`)
-    if (it.ayah) range.push(`ayah ${it.ayah}`)
+    if (it.ayah) range.push(it.ref?.kind ? it.ayah : `ayah ${it.ayah}`)
     const tag = it.portion ? ` (${it.portion})` : ''
     return `${label}${range.length ? ' ' + range.join(', ') : ''}${tag}`.trim()
   }).filter(Boolean)
@@ -50,6 +52,12 @@ export function detailLessonItems(lesson) {
     toLine: it.toLine ?? null,
     fromUnit: it.fromUnit || '',
     toUnit: it.toUnit || '',
+    // Phase 2 — null/empty on older rows.
+    ref: it.ref || null,
+    words: it.words ?? null,
+    quality: it.quality || '',
+    repeat: it.repeat ?? null,
+    mistakes: it.mistakes?.length || 0,
   }))
 }
 

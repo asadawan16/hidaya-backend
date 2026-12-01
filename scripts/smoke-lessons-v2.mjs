@@ -26,6 +26,15 @@ import * as Q from '../utils/quranIndex.js'
 import * as K from '../utils/qaidaIndex.js'
 import { EXPORT_COLLECTIONS } from '../config/dataExport.js'
 import { DEFAULT_ROLE_PERMISSIONS, ALL_PERMISSIONS } from '../config/permissions.js'
+import express from 'express'
+import jwt from 'jsonwebtoken'
+import User from '../models/User.js'
+import Role from '../models/Role.js'
+import Student from '../models/Student.js'
+import TutorProfile from '../models/TutorProfile.js'
+import portalLessonRoutes from '../routes/portalLessonRoutes.js'
+import portalScheduleRoutes from '../routes/portalScheduleRoutes.js'
+import { currentShiftDate } from '../controllers/portalScheduleController.js'
 
 let pass = 0, fail = 0
 const ok = (c, m, detail = '') => {
@@ -112,6 +121,146 @@ try {
   ok(await valid(new CurriculumItem({ track: 'kalima', type: 'kalima', label: 'Kalima 1', meta: { contentRef: 'kalimas:kalima-tayyab', wordCount: 7, arabic: 'لَا إِلٰهَ' } })), 'curriculum items take contentRef, wordCount and arabic')
   ok(await valid(new ClassSession({ ...ids, date: new Date(), scheduledStart: '20:00', scheduledEnd: '20:30', missedReason: 'student_absent', autoMissed: true, testDay: true, lessonChoice: 'quran' })), 'a session takes missedReason, autoMissed, testDay, lessonChoice')
   ok(!(await valid(new ClassSession({ ...ids, date: new Date(), scheduledStart: '20:00', scheduledEnd: '20:30', missedReason: 'rain' }))), 'an unknown missed reason is refused')
+
+  // ── Stage 3: the class flow over HTTP ──────────────────────────────────────
+  const app = express()
+  app.use(express.json())
+  app.use('/api/portal/lessons', portalLessonRoutes)
+  app.use('/api/portal/schedule', portalScheduleRoutes)
+  const server = app.listen(0)
+  const base = `http://127.0.0.1:${server.address().port}/api/portal`
+  const tokenFor = (u) => jwt.sign({ id: u._id, type: 'portal' }, process.env.JWT_SECRET, { expiresIn: '10m' })
+  const call = async (u, method, path, body) => {
+    const r = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenFor(u)}` }, body: body ? JSON.stringify(body) : undefined })
+    let data = null; try { data = await r.json() } catch { /* empty */ }
+    return { status: r.status, data }
+  }
+  try {
+    const roles = {}
+    for (const key of Object.keys(DEFAULT_ROLE_PERMISSIONS)) roles[key] = await Role.create({ key, name: key, permissions: DEFAULT_ROLE_PERMISSIONS[key], system: true })
+    const mk = (n, role, extra = {}) => User.create({ email: `${n}@smoke.test`, password: 'Smoke@12345', displayName: n, roles: [roles[role]._id], ...extra })
+    const admin = await mk('admin', 'admin')
+    const tUser = await mk('tutor', 'tutor')
+    const tutor = await TutorProfile.create({ tutorId: 'T-1', userId: tUser._id, name: 'Tutor One' })
+    await User.updateOne({ _id: tUser._id }, { linkedTutorId: tutor._id })
+    const student = await Student.create({ name: 'Ayesha', rollNo: 'HID-L1', status: 'active' })
+    const sUser = await mk('student', 'student', { linkedStudentId: student._id })
+    const other = await Student.create({ name: 'Other', rollNo: 'HID-L2', status: 'active' })
+    const kalima = await CurriculumItem.create({ track: 'kalima', type: 'kalima', label: 'Kalima 1 — Tayyab', meta: { contentRef: 'kalimas:kalima-tayyab', wordCount: 7 } })
+
+    const day = (n) => { const d = new Date(`${currentShiftDate()}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - n); return d }
+    let dayBack = 40
+    const newSession = (st = student) => ClassSession.create({ studentId: st._id, tutorId: tutor._id, date: day(dayBack--), scheduledStart: '20:00', scheduledEnd: '20:30', status: 'scheduled' })
+    const quran = (surah, ayahFrom, ayahTo, extra = {}) => ({ ref: { kind: 'quran', surah, ayahFrom, ayahTo }, ...extra })
+
+    console.log('\nA1 Saving a picked lesson')
+    const s1 = await newSession()
+    let r = await call(tUser, 'POST', `/schedule/sessions/${s1._id}/complete`, { attendance: 'on_time', lessonChoice: 'quran', lesson: { items: [quran(2, 1, 5, { quality: 'good' })] } })
+    ok(r.status === 200, 'tutor completes a class with a Quran range', r.data)
+    let e1 = await LessonEntry.findOne({ sessionId: s1._id }).lean()
+    ok(e1.schemaVersion === 2 && e1.items[0].words === Q.wordsInRange(2, 1, 2, 5) && e1.wordsRead === e1.items[0].words, 'words counted on the server', [e1.items[0].words, e1.wordsRead])
+    ok(e1.items[0].ayah === 'Al-Baqarah 1–5' && e1.items[0].ref.juz === 1 && e1.quality === 'good', 'the old display string is composed and the para filled in', e1.items[0].ayah)
+    ok((await ClassSession.findById(s1._id).lean()).lessonChoice === 'quran', 'the session remembers the subject')
+    let st = await StudentLessonState.findOne({ studentId: student._id }).lean()
+    ok(st.quran.surah === 2 && st.quran.ayah === 5 && st.classCount === 1, 'continue-from moves to 2:5, class 1', st)
+    r = await call(tUser, 'POST', `/schedule/sessions/${s1._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(2, 1, 6, { quality: 'good' })] } })
+    st = await StudentLessonState.findOne({ studentId: student._id }).lean()
+    ok(r.status === 200 && st.classCount === 1 && st.quran.ayah === 6, 're-logging the same class corrects it without counting it twice')
+    r = await call(tUser, 'POST', `/schedule/sessions/${(await newSession())._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(2, 300, 301)] } })
+    ok(r.status === 400 && /no ayah 2:300/.test(r.data?.error), 'an ayah that does not exist is refused', r.data)
+    r = await call(tUser, 'POST', `/schedule/sessions/${(await newSession())._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(2, 9, 3)] } })
+    ok(r.status === 400, 'a backwards range is refused')
+    const s2 = await newSession()
+    await call(tUser, 'POST', `/schedule/sessions/${s2._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(2, 3, 8, { quality: 'normal' }), { ref: { kind: 'item' }, curriculumItemId: String(kalima._id), quality: 'good' }, { ref: { kind: 'qaida', qaidaLesson: 1, qaidaPage: 1, lineFrom: 1, lineTo: 2 } }] } })
+    const e2 = await LessonEntry.findOne({ sessionId: s2._id }).lean()
+    ok(e2.items[0].repeat === true, 'reading 2:3–8 again after 2:1–6 → repeat')
+    ok(e2.items[1].words === 7 && e2.items[2].words === K.qaidaCells(1, 1, 1, 2), 'a kalima counts its words; Qaida lines count their cells', [e2.items[1].words, e2.items[2].words])
+    ok(e2.wordsRead === e2.items.reduce((n, i) => n + i.words, 0) && e2.quality === 'normal', "the day's words add up; the class's quality is its weakest part")
+    st = await StudentLessonState.findOne({ studentId: student._id }).lean()
+    ok(st.quran.ayah === 6 && st.qaida.lesson === 1 && st.qaida.line === 2, 'a repeat does not move continue-from; Qaida position is kept', st.quran)
+
+    console.log('\nA2 Mistakes → revise items')
+    const s3 = await newSession()
+    await call(tUser, 'POST', `/schedule/sessions/${s3._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(2, 7, 10, { quality: 'normal', mistakes: [{ verseKey: '2:8', position: 3, unitIndex: 1, mark: 'نَ', kind: 'harakat' }, { verseKey: 'bad', kind: 'nonsense' }] }), quran(2, 11, 12, { quality: 'not_good' })] } })
+    const e3 = await LessonEntry.findOne({ sessionId: s3._id }).lean()
+    ok(e3.items[0].mistakes.length === 2 && e3.items[0].mistakes[1].kind === 'letter' && !e3.items[0].mistakes[1].verseKey && String(e3.items[0].mistakes[0].by) === String(tUser._id), 'marks are cleaned (bad key dropped, unknown kind → letter) and signed by the tutor', e3.items[0].mistakes)
+    let open = await ReviseItem.find({ studentId: student._id, status: 'open' }).lean()
+    ok(open.length === 2 && open.some(x => x.source === 'mistake' && x.marks.length === 2) && open.some(x => x.source === 'weak_rating'), 'one revise item for the marked portion, one for the "Not good" one', open.map(o => o.source))
+    await call(tUser, 'POST', `/schedule/sessions/${s3._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(2, 7, 10, { quality: 'normal', mistakes: [{ verseKey: '2:8', position: 3, kind: 'madd' }] }), quran(2, 11, 12, { quality: 'not_good' })] } })
+    ok((await ReviseItem.countDocuments({ studentId: student._id, status: 'open' })) === 2, 're-logging replaces the revise items, never piles them up')
+    const s4 = await newSession()
+    await call(tUser, 'POST', `/schedule/sessions/${s4._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(2, 8, 8, { quality: 'excellent' })] } })
+    open = await ReviseItem.find({ studentId: student._id, status: 'open' }).lean()
+    ok(open.length === 1 && open[0].source === 'weak_rating', 'reading the marked ayah well again clears its revise item')
+
+    console.log('\nA3/A4 What the next class opens with')
+    r = await call(tUser, 'GET', `/lessons/next/${student._id}`)
+    ok(r.status === 200 && r.data.continueFrom.quran.next.surah === 2 && r.data.continueFrom.quran.next.ayah === 13, 'continue from 2:13 (after 2:11–12, the last new portion; repeats do not move it)', r.data?.continueFrom)
+    ok(r.data.opening.map(o => o.contentKey).join() === 'kalimas:opening-dua,namaz:durood-ibrahim', 'opens with the opening dua, then Durood Ibrahim')
+    ok(r.data.revise.length === 1 && r.data.revise[0].label === 'Al-Baqarah 11–12', 'open revise items are offered', r.data.revise)
+    r = await call(sUser, 'GET', `/lessons/next/${student._id}`)
+    ok(r.status === 403, 'a student account cannot open the runner data')
+
+    // Twelve classes from a fresh student: which pop-ups come when.
+    const fresh = await Student.create({ name: 'Fresh', rollNo: 'HID-L3', status: 'active' })
+    const seen = []
+    for (let i = 1; i <= 12; i++) {
+      const nx = (await call(tUser, 'GET', `/lessons/next/${fresh._id}`)).data
+      seen.push({ n: nx.classNumber, keys: nx.popups.map(p => p.key), kalima: nx.popups.find(p => p.key === 'kalima')?.contentKey })
+      const ses = await newSession(fresh)
+      await call(tUser, 'POST', `/schedule/sessions/${ses._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(1, 1, 7, { quality: 'good' })], popups: nx.popups.map(p => ({ key: p.key, contentKey: (p.contentKey || '').split(':')[1] || '', result: 'good' })) } })
+    }
+    ok(seen.map(x => x.n).join() === '1,2,3,4,5,6,7,8,9,10,11,12', 'class numbers count up 1…12')
+    ok(seen.filter(x => x.keys.includes('kalima')).map(x => x.n).join() === '2,4,6,8,10,12', 'a kalima every 2nd class', seen.map(x => x.keys))
+    ok(seen.filter(x => x.keys.includes('ayat_ul_kursi')).map(x => x.n).join() === '10', 'Ayat ul Kursi at class 10')
+    ok(!seen.some(x => x.keys.includes('qaida_lines')), 'no Qaida revision lines for a student not in revision mode')
+    const kalimas = seen.filter(x => x.kalima).map(x => x.kalima)
+    ok(new Set(kalimas).size === 6 && kalimas[0] === 'kalimas:kalima-tayyab', 'the kalimas take turns (all six in 12 classes)', kalimas)
+
+    r = await call(tUser, 'PUT', `/lessons/state/${fresh._id}`, { revisionMode: true })
+    ok(r.status === 200 && r.data.revisionMode === true, 'the tutor switches revision mode on')
+    const a = (await call(tUser, 'GET', `/lessons/next/${fresh._id}`)).data
+    const b = (await call(tUser, 'GET', `/lessons/next/${fresh._id}`)).data
+    const lines = a.popups.find(p => p.key === 'qaida_lines')?.lines || []
+    ok(lines.length === 3 && JSON.stringify(lines) === JSON.stringify(b.popups.find(p => p.key === 'qaida_lines').lines), '3 Qaida lines, the same ones each time the runner opens', lines)
+    const practice = new Set(K.QAIDA_LESSONS.filter(l => l.exercise).map(l => l.n))
+    ok(lines.every(l => !practice.has(l.lesson)), '…never from a practice lesson')
+
+    console.log('\nChecklist, settings, the student\'s own view')
+    r = await call(tUser, 'PUT', `/lessons/state/${student._id}`, { checklist: [{ label: 'Wudu' }] })
+    ok(r.status === 403, 'a tutor cannot change the parents\' checklist')
+    r = await call(admin, 'PUT', `/lessons/state/${student._id}`, { checklist: [{ label: 'Wudu' }, { label: 'Prayed Maghrib' }, { label: '' }] })
+    ok(r.status === 200 && r.data.checklist.map(c => c.key).join() === 'wudu,prayed_maghrib', 'the office sets it (empty rows dropped)', r.data)
+    ok((await call(tUser, 'GET', `/lessons/next/${student._id}`)).data.checklist.length === 2, 'the runner gets it')
+    ok((await call(tUser, 'GET', '/lessons/settings')).status === 200, 'tutors can read lesson settings')
+    ok((await call(tUser, 'PUT', '/lessons/settings', { popups: [{ key: 'kalima', every: 3 }] })).status === 403, 'tutors cannot change them')
+    r = await call(admin, 'PUT', '/lessons/settings', { popups: [{ key: 'kalima', every: 3 }, { key: 'nope', every: 1 }], testDay: { holidays: ['2026-12-25', 'bad', '2026-12-25'] } })
+    ok(r.status === 200 && r.data.popups.find(p => p.key === 'kalima').every === 3 && r.data.testDay.holidays.join() === '2026-12-25', 'admin changes a rule and adds a holiday (junk ignored)', r.data?.testDay)
+
+    const today = await ClassSession.create({ studentId: student._id, tutorId: tutor._id, date: new Date(`${currentShiftDate()}T00:00:00Z`), scheduledStart: '21:00', scheduledEnd: '21:30', status: 'started' })
+    await ClassSession.create({ studentId: other._id, tutorId: tutor._id, date: new Date(`${currentShiftDate()}T00:00:00Z`), scheduledStart: '21:00', scheduledEnd: '21:30', status: 'started' })
+    await call(tUser, 'POST', `/schedule/sessions/${today._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(2, 13, 14, { quality: 'good', mistakes: [{ verseKey: '2:13', position: 2, kind: 'letter' }] })] } })
+    r = await call(sUser, 'GET', '/lessons/today')
+    ok(r.status === 200 && r.data.classes.length === 1 && r.data.classes[0].lesson.items[0].mistakes.length === 1, 'the student sees today\'s class and its marks — only their own', r.data?.classes?.length)
+    ok((await call(admin, 'GET', '/lessons/today')).status === 403, '/today is for student accounts')
+
+    console.log('\nOlder readers keep working')
+    r = await call(admin, 'GET', `/lessons/history/${student._id}?limit=50`)
+    const row = r.data.records.find(x => String(x._id) === String(e1._id))
+    ok(r.status === 200 && row && row.taught === 'Al-Baqarah 1–6' && row.items[0].ayah === 'Al-Baqarah 1–6' && row.quality === 'good', 'history: the summary reads "Al-Baqarah 1–6"', row?.taught)
+    ok(['_id', 'date', 'kind', 'classStart', 'classEnd', 'taught', 'notes', 'tutorName', 'track', 'items', 'customText'].every(k => k in row), 'history keeps every field the mobile app reads')
+    const legacy = await LessonEntry.create({ studentId: student._id, tutorId: tutor._id, date: day(50), items: [{ curriculumItemId: kalima._id, ayah: 'Al-Fatiha 1-7', fromPage: 1 }] })
+    r = await call(admin, 'GET', `/lessons/history/${student._id}?limit=50`)
+    const old = r.data.records.find(x => String(x._id) === String(legacy._id))
+    ok(old.taught === 'Kalima 1 — Tayyab p1, ayah Al-Fatiha 1-7' && old.items[0].ref === null && old.items[0].words === null, 'an old row summarises exactly as before, new fields null', old.taught)
+    const s9 = await newSession()
+    await ClassSession.updateOne({ _id: s9._id }, { $set: { status: 'completed', needsLessonLog: true } })
+    r = await call(tUser, 'POST', '/lessons', { sessionId: String(s9._id), studentId: String(student._id), tutorId: String(tutor._id), date: s9.date, items: [quran(2, 15, 16, { quality: 'good' })] })
+    const s9b = await ClassSession.findById(s9._id).lean()
+    ok(r.status === 201 && String(s9b.lessonEntryId) === String(r.data._id) && s9b.needsLessonLog === false, 'logging from the Lessons page links the class and clears "log your lesson"')
+  } finally {
+    server.close()
+  }
 } catch (err) {
   fail++
   console.error('Smoke crashed:', err)

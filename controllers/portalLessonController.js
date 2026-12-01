@@ -1,6 +1,10 @@
 import mongoose from 'mongoose'
 import { isStudentAccount, rejectForeignStudent } from '../middleware/studentScope.js'
 import LessonEntry from '../models/LessonEntry.js'
+import ClassSession from '../models/ClassSession.js'
+import LessonSettings from '../models/LessonSettings.js'
+import { prepareLesson, afterLessonSaved, nextLesson, updateLessonState, refLabel, LessonError } from '../services/lessonFlow.js'
+import { currentShiftDate } from './portalScheduleController.js'
 import PermanentLesson from '../models/PermanentLesson.js'
 import CurriculumItem from '../models/CurriculumItem.js'
 import Student from '../models/Student.js'
@@ -75,16 +79,37 @@ export async function createLesson(req, res) {
       return res.status(400).json({ error: 'studentId, tutorId, and date are required' })
     }
 
-    const entry = await LessonEntry.create({
-      sessionId, studentId, tutorId,
+    // Structured (Phase 2) items are checked and their words counted here.
+    const prepared = await prepareLesson(req.body, { userId: req.user?._id })
+    const fields = {
+      studentId, tutorId,
       date: new Date(date),
       classStart: classStart || '',
       classEnd: classEnd || '',
       kind: kind || 'daily',
-      items: items || [],
       customText: customText || '',
       notes: notes || '',
-    })
+      ...prepared,
+      items: prepared.items.length ? prepared.items : (items || []),
+    }
+
+    // One lesson per class: a lesson for a class that already has one updates it.
+    const session = sessionId && /^[a-f0-9]{24}$/i.test(String(sessionId)) ? await ClassSession.findById(sessionId) : null
+    let entry = session?.lessonEntryId ? await LessonEntry.findById(session.lessonEntryId) : null
+    if (!entry && session) entry = await LessonEntry.findOne({ sessionId: session._id }).sort({ createdAt: 1 })
+    const firstSave = !entry
+    if (entry) {
+      entry.set(fields)
+      await entry.save()
+    } else {
+      entry = await LessonEntry.create({ sessionId: session?._id || sessionId, ...fields })
+    }
+    if (session) {
+      session.lessonEntryId = entry._id
+      session.needsLessonLog = false
+      await session.save()
+    }
+    await afterLessonSaved(entry, { isNew: firstSave, userId: req.user?._id })
 
     await logActivity({
       level: 'info',
@@ -103,6 +128,7 @@ export async function createLesson(req, res) {
 
     res.status(201).json(populated)
   } catch (err) {
+    if (err instanceof LessonError) return res.status(err.status).json({ error: err.message })
     console.error('Create lesson error:', err)
     res.status(500).json({ error: 'Server error' })
   }
@@ -498,6 +524,9 @@ export async function getStudentLessonHistory(req, res) {
       track: l.items?.[0]?.curriculumItemId?.track || '',
       items: detailLessonItems(l),
       customText: l.customText || '',
+      // Phase 2 — absent (null) on older rows.
+      quality: l.quality || '',
+      wordsRead: l.wordsRead ?? null,
     }))
 
     res.json({ records, total, page, pages: Math.max(1, Math.ceil(total / limit)) })
@@ -505,4 +534,128 @@ export async function getStudentLessonHistory(req, res) {
     console.error('Student lesson history error:', err)
     res.status(500).json({ error: 'Server error' })
   }
+}
+
+// ─── Phase 2: the class flow (A1–A4) ───
+
+const oid = (v) => /^[a-f0-9]{24}$/i.test(String(v || ''))
+const lessonFail = (res, err, what) => {
+  if (err instanceof LessonError) return res.status(err.status).json({ error: err.message })
+  console.error(`${what} error:`, err)
+  return res.status(500).json({ error: 'Server error' })
+}
+
+// GET /next/:studentId — the class runner's one call: continue-from, how the
+// class opens, the checklist, today's revision pop-ups and open revise items.
+export async function getNextLesson(req, res) {
+  try {
+    if (!oid(req.params.studentId)) return res.status(404).json({ error: 'Student not found' })
+    res.json(await nextLesson(req.params.studentId))
+  } catch (err) { lessonFail(res, err, 'Next lesson') }
+}
+
+// GET /today — a student account's class(es) in the shift in progress and
+// what was logged, marks included (the "Today's class" card for Meet classes).
+export async function getTodayForStudent(req, res) {
+  try {
+    if (!isStudentAccount(req)) return res.status(403).json({ error: 'For student accounts' })
+    const studentId = req.user.linkedStudentId
+    const shift = currentShiftDate()
+    const from = new Date(`${shift}T00:00:00Z`)
+    const to = new Date(from.getTime() + 2 * 86400_000)
+    const sessions = await ClassSession.find({ studentId, date: { $gte: from, $lt: to } })
+      .populate('tutorId', 'name').sort({ date: 1, scheduledStart: 1 }).lean()
+    const entries = await LessonEntry.find({ studentId, sessionId: { $in: sessions.map(s => s._id) } })
+      .populate('items.curriculumItemId', 'label track meta.contentRef').lean()
+    const bySession = new Map(entries.map(e => [String(e.sessionId), e]))
+    const settings = await LessonSettings.getSettings()
+    res.json({
+      shift,
+      opening: (settings.openingSequence || []).filter(o => o.enabled).map(o => ({ key: o.key, label: o.label, contentKey: o.ref })),
+      classes: sessions.map(s => {
+        const e = bySession.get(String(s._id))
+        return {
+          sessionId: String(s._id), status: s.status, date: s.date, start: s.scheduledStart, end: s.scheduledEnd,
+          tutorName: s.tutorId?.name || '',
+          lesson: e ? {
+            id: String(e._id), quality: e.quality || '', wordsRead: e.wordsRead ?? null, notes: e.notes || '',
+            items: (e.items || []).map(it => ({
+              label: it.curriculumItemId?.label || refLabel(it.ref) || it.ayah || '',
+              ref: it.ref || null, contentRef: it.curriculumItemId?.meta?.contentRef || '',
+              quality: it.quality || '', words: it.words ?? null, mistakes: it.mistakes || [],
+            })),
+          } : null,
+        }
+      }),
+    })
+  } catch (err) { lessonFail(res, err, 'Today') }
+}
+
+// PUT /state/:studentId — the student's class checklist (student.update) and
+// revision mode / target date (any lesson logger).
+export async function updateStudentLessonState(req, res) {
+  try {
+    if (!oid(req.params.studentId)) return res.status(404).json({ error: 'Student not found' })
+    const body = req.body || {}
+    if (body.checklist !== undefined && !req.userPermissions?.has('student.update')) {
+      return res.status(403).json({ error: 'Changing the class checklist needs student editing rights' })
+    }
+    const student = await Student.findById(req.params.studentId).select('_id').lean()
+    if (!student) return res.status(404).json({ error: 'Student not found' })
+    const state = await updateLessonState(req.params.studentId, body)
+    res.json({ checklist: state.checklist || [], revisionMode: Boolean(state.revisionMode), targetKhatmDate: state.targetKhatmDate || null })
+  } catch (err) { lessonFail(res, err, 'Lesson state') }
+}
+
+function lessonSettingsView(s) {
+  const o = s.toObject ? s.toObject() : s
+  return {
+    openingSequence: o.openingSequence, popups: o.popups, missed: o.missed, ladder: o.ladder,
+    testDay: o.testDay, mushaf: o.mushaf, updatedAt: o.updatedAt,
+  }
+}
+
+// GET /settings — how classes open and the pop-up rules (anyone who logs lessons reads them).
+export async function getLessonSettings(req, res) {
+  try {
+    res.json(lessonSettingsView(await LessonSettings.getSettings()))
+  } catch (err) { lessonFail(res, err, 'Lesson settings') }
+}
+
+const clampInt = (v, min, max) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : undefined }
+const DAY = /^\d{4}-\d{2}-\d{2}$/
+
+// PUT /settings (lesson.settings) — only known fields; content stays as keys.
+export async function updateLessonSettings(req, res) {
+  try {
+    const b = req.body || {}
+    const s = await LessonSettings.getSettings()
+    if (Array.isArray(b.openingSequence)) {
+      s.openingSequence = b.openingSequence.slice(0, 6).filter(x => x?.key && x?.label).map(x => ({
+        key: String(x.key).slice(0, 40), label: String(x.label).slice(0, 80), ref: String(x.ref || '').slice(0, 120), enabled: x.enabled !== false,
+      }))
+    }
+    if (Array.isArray(b.popups)) {
+      const byKey = new Map(s.popups.map(p => [p.key, p]))
+      for (const x of b.popups) {
+        const p = byKey.get(x?.key)
+        if (!p) continue
+        if (typeof x.enabled === 'boolean') p.enabled = x.enabled
+        const every = clampInt(x.every, 1, 60); if (every != null) p.every = every
+        if (p.key === 'qaida_lines') { const c = clampInt(x.count, 1, 6); if (c != null) p.count = c }
+        if (['all', 'revision'].includes(x.who)) p.who = x.who
+      }
+    }
+    if (b.missed) {
+      const m = clampInt(b.missed.autoMarkAfterMinutes, 30, 720); if (m != null) s.missed.autoMarkAfterMinutes = m
+      const t = clampInt(b.missed.streakThreshold, 2, 10); if (t != null) s.missed.streakThreshold = t
+    }
+    if (Array.isArray(b.testDay?.holidays)) s.testDay.holidays = [...new Set(b.testDay.holidays.map(String).filter(d => DAY.test(d)))].sort().slice(0, 60)
+    if (b.testDay?.testDueDays != null) { const d = clampInt(b.testDay.testDueDays, 7, 90); if (d != null) s.testDay.testDueDays = d }
+    if (b.mushaf?.linesPerPage != null) { const l = clampInt(b.mushaf.linesPerPage, 9, 18); if (l != null) s.mushaf.linesPerPage = l }
+    s.updatedBy = req.user._id
+    await s.save()
+    await logActivity({ level: 'info', category: 'lesson', action: 'lesson_settings', message: `Lesson settings changed by ${req.user.displayName || req.user.email}`, req })
+    res.json(lessonSettingsView(s))
+  } catch (err) { lessonFail(res, err, 'Lesson settings') }
 }

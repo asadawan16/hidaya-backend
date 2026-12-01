@@ -5,7 +5,9 @@ import {
   listPermanentLessons, submitPermanentLesson,
   approvePermanentLesson, rejectPermanentLesson, deletePermanentLesson,
   getStudentProgress, getStudentCurriculumView, getStudentLessonHistory,
+  getNextLesson, getTodayForStudent, updateStudentLessonState, getLessonSettings, updateLessonSettings,
 } from '../controllers/portalLessonController.js'
+import { denyStudentAccounts } from '../middleware/studentScope.js'
 
 const router = Router()
 router.use(portalAuth)
@@ -29,6 +31,13 @@ router.get('/curriculum-view/:studentId', requirePermission('lesson.read'), getS
 router.get('/history/:studentId', requirePermission('lesson.read'), getStudentLessonHistory)
 
 // Single lesson by ID — AFTER all specific routes
+// Phase 2 class flow — before '/:id' so the words aren't read as ids.
+router.get('/next/:studentId', requirePermission('lesson.log'), denyStudentAccounts, getNextLesson)
+router.get('/today', getTodayForStudent)
+router.put('/state/:studentId', requirePermission('lesson.log'), denyStudentAccounts, updateStudentLessonState)
+router.get('/settings', requireAnyPermission('lesson.log', 'lesson.settings'), denyStudentAccounts, getLessonSettings)
+router.put('/settings', requirePermission('lesson.settings'), denyStudentAccounts, updateLessonSettings)
+
 router.get('/:id', requirePermission('lesson.read'), getLesson)
 
 export default router
