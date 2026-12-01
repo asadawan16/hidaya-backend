@@ -32,6 +32,8 @@ import portalTutorChangeRoutes from './routes/portalTutorChangeRoutes.js'
 import portalScheduleRoutes from './routes/portalScheduleRoutes.js'
 import portalAttendanceRoutes from './routes/portalAttendanceRoutes.js'
 import portalLessonRoutes from './routes/portalLessonRoutes.js'
+import portalLearningRoutes from './routes/portalLearningRoutes.js'
+import publicLearningRoutes from './routes/publicLearningRoutes.js'
 import portalChatRoutes from './routes/portalChatRoutes.js'
 import portalNotificationRoutes from './routes/portalNotificationRoutes.js'
 import portalAssessmentRoutes from './routes/portalAssessmentRoutes.js'
@@ -168,6 +170,7 @@ app.use('/api/subscribers/subscribe', rl(50))
 app.use('/api/payment-links/t', rl(60))
 app.use('/api/discount-codes/validate', rl(100))
 app.use('/api/class-links', rl(300))
+app.use('/api/learning', rl(200)) // public test links (Phase 2 C1)
 // Satellite marketing sites (qurantutornow.com): price book + self-serve
 // checkout + trial form. Generous enough for a shared office IP, tight enough
 // that nobody can farm payment links.
@@ -193,6 +196,8 @@ app.use('/api/discount-codes', discountCodeRoutes)
 app.use('/api/logs', logRoutes)
 // Public (unauthenticated) — the shareable class-links board
 app.use('/api/class-links', publicClassLinkRoutes)
+// Public (unauthenticated) — letter-joining test links, /test/<token>
+app.use('/api/learning', publicLearningRoutes)
 // Public (unauthenticated) — satellite marketing sites (qurantutornow.com)
 app.use('/api/public', publicCheckoutRoutes)
 // Public (self-authenticating) — video classroom: AI worker + in-room actions
@@ -212,6 +217,7 @@ app.use('/api/portal/tutor-change-requests', portalTutorChangeRoutes)
 app.use('/api/portal/schedule', portalScheduleRoutes)
 app.use('/api/portal/attendance', portalAttendanceRoutes)
 app.use('/api/portal/lessons', portalLessonRoutes)
+app.use('/api/portal/learning', portalLearningRoutes)
 app.use('/api/portal/chat', portalChatRoutes)
 app.use('/api/portal/notifications', portalNotificationRoutes)
 app.use('/api/portal/assessments', portalAssessmentRoutes)

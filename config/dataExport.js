@@ -28,6 +28,9 @@ import LessonEntry from '../models/LessonEntry.js'
 import StudentLessonState from '../models/StudentLessonState.js'
 import ReviseItem from '../models/ReviseItem.js'
 import LessonSettings from '../models/LessonSettings.js'
+import LearningWord from '../models/LearningWord.js'
+import LearningTest from '../models/LearningTest.js'
+import LearningAttempt from '../models/LearningAttempt.js'
 import PermanentLesson from '../models/PermanentLesson.js'
 import Assessment from '../models/Assessment.js'
 import AssessmentTemplate from '../models/AssessmentTemplate.js'
@@ -101,6 +104,9 @@ export const EXPORT_COLLECTIONS = [
   { folder: 'academic', file: 'student-lesson-state', label: 'Where each student is in their lessons', model: StudentLessonState },
   { folder: 'academic', file: 'revise-items', label: 'Portions to revise (weak / mistakes)', model: ReviseItem },
   { folder: 'academic', file: 'lesson-settings', label: 'Lesson settings', model: LessonSettings },
+  { folder: 'academic', file: 'learning-words', label: 'Letter-joining game words', model: LearningWord },
+  { folder: 'academic', file: 'learning-tests', label: 'Letter-joining test links', model: LearningTest },
+  { folder: 'academic', file: 'learning-attempts', label: 'Letter-joining game results', model: LearningAttempt },
   { folder: 'academic', file: 'permanent-lessons', label: 'Permanent lessons', model: PermanentLesson },
   { folder: 'academic', file: 'assessments', label: 'Assessments', model: Assessment },
   { folder: 'academic', file: 'assessment-templates', label: 'Assessment templates', model: AssessmentTemplate },

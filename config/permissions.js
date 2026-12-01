@@ -28,6 +28,10 @@ export const PERMISSIONS = {
   // missed-class rules, holidays (the Lesson settings page).
   lesson: ['lesson.read', 'lesson.log', 'lesson.approve', 'lesson.log_only', 'lesson.settings'],
 
+  // Letter-joining game (Phase 2 C1): learning.manage = the word bank;
+  // learning.assign = send test links and see results (tutors: their own students).
+  learning: ['learning.manage', 'learning.assign'],
+
   // Assessments / exams
   assessment: ['assessment.read', 'assessment.create', 'assessment.template_manage'],
 
@@ -229,6 +233,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'student.read', 'student.approve', 'enrollment.read', 'enrollment.update',
     'tutor.read', 'assignment.read',
     'lesson.read', 'lesson.settings', 'assessment.read',
+    'learning.manage', 'learning.assign',
     'notice.read', 'notice.create', 'notice.manage',
     'complaint.read', 'complaint.create', 'complaint.update', 'complaint.delete',
     'report.read', 'report.generate',
@@ -258,7 +263,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'enrollment.read', 'enrollment.update',
     'tutor.read', 'tutor.update',
     'assignment.read', 'assignment.manage',
-    'lesson.read', 'assessment.read',
+    'lesson.read', 'assessment.read', 'learning.assign',
     'schedule.read', 'schedule.manage',
     'notice.read', 'notice.create',
     'complaint.read', 'complaint.create',
@@ -284,7 +289,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   qci: [
     'student.read', 'tutor.read',
     'assignment.read', 'assignment.request',
-    'lesson.read', 'lesson.approve',
+    'lesson.read', 'lesson.approve', 'learning.assign',
     'assessment.read', 'assessment.create', 'assessment.template_manage',
     // QCI oversees the teaching schedule (manages tutors), so gets the full
     // session board + slot management, same surfaces as management roles.
@@ -306,7 +311,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   qcm: [
     'student.read', 'tutor.read',
     'assignment.read', 'assignment.approve',
-    'lesson.read',
+    'lesson.read', 'learning.assign',
     'assessment.read',
     'notice.read',
     'complaint.read',
@@ -323,7 +328,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     // Tutors select students/tutors to log lessons via `student.pick`/`tutor.pick`,
     // which grant the pickers WITHOUT the directories or counts (`*.read`).
     'student.pick', 'tutor.pick',
-    'lesson.read', 'lesson.log',
+    'lesson.read', 'lesson.log', 'learning.assign',
     'assessment.read', 'assessment.create',
     'schedule.read',
     'notice.read',
