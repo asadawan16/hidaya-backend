@@ -56,6 +56,8 @@ const studentLessonStateSchema = new mongoose.Schema({
     tag: { type: String, default: '' },
     signals: [{ type: String }],
     computedAt: { type: Date },
+    // When the tutors were told it crossed the line; cleared when it drops back.
+    alertedAt: { type: Date },
   },
 
   // A target date to finish the Quran, for the forecast (A7).

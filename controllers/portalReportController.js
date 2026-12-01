@@ -5,6 +5,9 @@ import TutorAttendance from '../models/TutorAttendance.js'
 import LessonEntry from '../models/LessonEntry.js'
 import Assignment from '../models/Assignment.js'
 import { assessmentBreakdown } from '../utils/assessmentScore.js'
+import { parseRange } from '../services/lessonSummary.js'
+import { viewerStudentScope } from '../services/studentRisk.js'
+import { weakStudentsReport, absencesReport } from '../services/progressReports.js'
 
 export async function getStudentReport(req, res) {
   try {
@@ -225,6 +228,29 @@ export async function getTutorPerformance(req, res) {
     })
   } catch (err) {
     console.error('Tutor performance error:', err)
+    res.status(500).json({ error: 'Server error' })
+  }
+}
+
+// GET /reports/weak-students?from&to — Not good ratings, marks, words still to
+// practise and needs-attention scores, worst first (Phase 2 A6). Tutors see
+// only the students they teach.
+export async function getWeakStudents(req, res) {
+  try {
+    res.json(await weakStudentsReport(await viewerStudentScope(req), parseRange(req.query)))
+  } catch (err) {
+    console.error('Weak students report error:', err)
+    res.status(500).json({ error: 'Server error' })
+  }
+}
+
+// GET /reports/absences?from&to — the student's own absences, most first;
+// classes the tutor missed, nobody started or during leave are `excused`.
+export async function getAbsences(req, res) {
+  try {
+    res.json(await absencesReport(await viewerStudentScope(req), parseRange(req.query)))
+  } catch (err) {
+    console.error('Absences report error:', err)
     res.status(500).json({ error: 'Server error' })
   }
 }

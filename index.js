@@ -70,6 +70,7 @@ import classroomRoutes from './routes/classroomRoutes.js'
 import { webhook as classroomWebhook } from './controllers/classroomController.js'
 import { runClassroomJobs } from './services/classroom.js'
 import { runAutoMissed } from './services/autoMissed.js'
+import { runRiskSweep } from './services/studentRisk.js'
 import { isAllowedOrigin } from './config/sites.js'
 import { initSocket } from './config/socket.js'
 // import requestLogger from './middleware/requestLogger.js' // disabled 2026-08-02 — see app.use note below
@@ -317,4 +318,10 @@ server.listen(PORT, () => {
   // Lesson settings → Missed classes switches it on.
   setTimeout(runAutoMissed, 90 * 1000)
   setInterval(runAutoMissed, 10 * 60 * 1000)
+
+  // Needs attention: re-score students not scored in the last 20 h (lesson
+  // saves and missed classes re-score straight away). Every 3 h, 300 at a time;
+  // the very first score of a student is silent.
+  setTimeout(runRiskSweep, 2 * 60 * 1000)
+  setInterval(runRiskSweep, 3 * 60 * 60 * 1000)
 })

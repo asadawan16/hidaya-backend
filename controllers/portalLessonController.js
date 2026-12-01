@@ -4,6 +4,7 @@ import LessonEntry from '../models/LessonEntry.js'
 import ClassSession from '../models/ClassSession.js'
 import LessonSettings from '../models/LessonSettings.js'
 import { previewAutoMissed } from '../services/autoMissed.js'
+import { studentSummary, parseRange, quranForecast } from '../services/lessonSummary.js'
 import { prepareLesson, afterLessonSaved, nextLesson, updateLessonState, refLabel, LessonError } from '../services/lessonFlow.js'
 import { currentShiftDate } from './portalScheduleController.js'
 import PermanentLesson from '../models/PermanentLesson.js'
@@ -419,6 +420,37 @@ export async function getStudentProgress(req, res) {
     res.json({ total: approved.length, byTrack, lessons: approved, joiningDate })
   } catch (err) {
     console.error('Get student progress error:', err)
+    res.status(500).json({ error: 'Server error' })
+  }
+}
+
+// GET /summary/:studentId?from&to (lesson.read) — the A5 range summary for My
+// Progress; a student account reads only its own.
+export async function getLessonSummary(req, res) {
+  try {
+    const { studentId } = req.params
+    if (rejectForeignStudent(req, res, studentId)) return
+    if (!/^[a-f0-9]{24}$/i.test(String(studentId)) || !(await Student.exists({ _id: studentId }))) {
+      return res.status(404).json({ error: 'Student not found' })
+    }
+    res.json(await studentSummary(studentId, parseRange(req.query)))
+  } catch (err) {
+    console.error('Lesson summary error:', err)
+    res.status(500).json({ error: 'Server error' })
+  }
+}
+
+// GET /forecast/:studentId (lesson.read) — the A7 forecast for My Progress.
+export async function getLessonForecast(req, res) {
+  try {
+    const { studentId } = req.params
+    if (rejectForeignStudent(req, res, studentId)) return
+    if (!/^[a-f0-9]{24}$/i.test(String(studentId)) || !(await Student.exists({ _id: studentId }))) {
+      return res.status(404).json({ error: 'Student not found' })
+    }
+    res.json(await quranForecast(studentId))
+  } catch (err) {
+    console.error('Lesson forecast error:', err)
     res.status(500).json({ error: 'Server error' })
   }
 }

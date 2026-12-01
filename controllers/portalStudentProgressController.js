@@ -17,6 +17,8 @@ import Complaint from '../models/Complaint.js'
 import LessonEntry from '../models/LessonEntry.js'
 import StudentStatusHistory from '../models/StudentStatusHistory.js'
 import { assessmentBreakdown } from '../utils/assessmentScore.js'
+import { studentSummary, parseRange, quranForecast } from '../services/lessonSummary.js'
+import { attentionList, viewerStudentScope, studentsOfTutor, ATTENTION_THRESHOLD } from '../services/studentRisk.js'
 
 // Build a short human summary of what was taught in a daily lesson entry.
 // Exported so the lesson-history endpoint (portalLessonController) shapes rows
@@ -446,6 +448,8 @@ export async function getStudentClasses(req, res) {
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20))
 
     const filter = { studentId }
+    const range = parseRange(req.query)
+    if (range.filter) filter.date = range.filter
     const total = await ClassSession.countDocuments(filter)
     const sessions = await ClassSession.find(filter)
       .sort({ date: -1, scheduledStart: -1 })
@@ -465,6 +469,7 @@ export async function getStudentClasses(req, res) {
         scheduledStart: s.scheduledStart,
         status: s.status,
         attendance: s.attendance,
+        missedReason: s.missedReason || '',
         computedDuration: s.computedDuration,
         track: s.slotId?.track || '',
         tutorName: s.tutorId?.name || '',
@@ -500,6 +505,8 @@ export async function getStudentLessons(req, res) {
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10))
 
     const filter = { studentId }
+    const range = parseRange(req.query)
+    if (range.filter) filter.date = range.filter
     const total = await LessonEntry.countDocuments(filter)
     const lessons = await LessonEntry.find(filter)
       .sort({ date: -1, createdAt: -1 })
@@ -521,11 +528,64 @@ export async function getStudentLessons(req, res) {
       track: l.items?.[0]?.curriculumItemId?.track || '',
       items: detailLessonItems(l),
       customText: l.customText || '',
+      quality: l.quality || '',
+      wordsRead: l.wordsRead ?? null,
     }))
 
     res.json({ records, total, page, pages: Math.max(1, Math.ceil(total / limit)) })
   } catch (err) {
     console.error('Student lessons error:', err)
+    res.status(500).json({ error: 'Server error' })
+  }
+}
+
+// GET /portal/student-progress/:id/summary?from&to — words and pages read
+// (new / revision), pace, repeats, classes held vs missed by reason, quality,
+// per teacher and per day, and the lesson list, for any range (Phase 2 A5).
+export async function getStudentSummary(req, res) {
+  try {
+    const scope = await resolveScope(req.user)
+    const studentId = req.params.id
+    if (!/^[a-f0-9]{24}$/i.test(String(studentId))) return res.status(404).json({ error: 'Student not found' })
+    if (Array.isArray(scope) && !scope.some(id => id.toString() === studentId)) {
+      return res.status(403).json({ error: 'You do not have access to this student' })
+    }
+    if (!(await Student.exists({ _id: studentId }))) return res.status(404).json({ error: 'Student not found' })
+    res.json(await studentSummary(studentId, parseRange(req.query)))
+  } catch (err) {
+    console.error('Student summary error:', err)
+    res.status(500).json({ error: 'Server error' })
+  }
+}
+
+// GET /portal/student-progress/attention — students whose needs-attention score
+// is over the line, highest first, each with its reason (Phase 2 A6). Staff
+// with student.read see everyone; a tutor sees the students they teach.
+// `?mine=1` limits anyone to their own students (the tutor's daily pop-up).
+export async function getAttention(req, res) {
+  try {
+    let scope = await viewerStudentScope(req)
+    if (req.query.mine === '1' && scope === null) {
+      scope = req.user?.linkedTutorId ? await studentsOfTutor(req.user.linkedTutorId) : []
+    }
+    res.json({ threshold: ATTENTION_THRESHOLD, records: await attentionList(scope) })
+  } catch (err) {
+    console.error('Attention list error:', err)
+    res.status(500).json({ error: 'Server error' })
+  }
+}
+
+// GET /portal/student-progress/:id/forecast — "at this pace, finishes the
+// Quran around …", and the pace a target date needs (Phase 2 A7).
+export async function getStudentForecast(req, res) {
+  try {
+    const studentId = req.params.id
+    if (!/^[a-f0-9]{24}$/i.test(String(studentId)) || !(await Student.exists({ _id: studentId }))) {
+      return res.status(404).json({ error: 'Student not found' })
+    }
+    res.json(await quranForecast(studentId))
+  } catch (err) {
+    console.error('Student forecast error:', err)
     res.status(500).json({ error: 'Server error' })
   }
 }

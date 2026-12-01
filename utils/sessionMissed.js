@@ -127,7 +127,12 @@ export async function markMissed(session, { reason = 'student_absent', by, auto 
     }
   }
 
-  if (isStudentFault(reason)) await refreshMissedStreak(updated.studentId)
+  if (isStudentFault(reason)) {
+    await refreshMissedStreak(updated.studentId)
+    // Needs attention counts absences (loaded lazily: the risk service imports this file).
+    const { refreshRisk } = await import('../services/studentRisk.js')
+    await refreshRisk(updated.studentId)
+  }
   return updated
 }
 

@@ -1,4 +1,5 @@
 import mongoose from 'mongoose'
+import { refreshRisk } from './studentRisk.js'
 import LessonEntry, { LESSON_QUALITY } from '../models/LessonEntry.js'
 import StudentLessonState from '../models/StudentLessonState.js'
 import ReviseItem from '../models/ReviseItem.js'
@@ -246,6 +247,8 @@ export async function afterLessonSaved(entry, { isNew = true, userId } = {}) {
       }
     }
   }
+  // Needs attention (A6) moves with every lesson.
+  await refreshRisk(studentId)
   return entry
 }
 

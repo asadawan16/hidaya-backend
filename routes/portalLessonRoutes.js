@@ -5,7 +5,7 @@ import {
   listPermanentLessons, submitPermanentLesson,
   approvePermanentLesson, rejectPermanentLesson, deletePermanentLesson,
   getStudentProgress, getStudentCurriculumView, getStudentLessonHistory,
-  getNextLesson, getTodayForStudent, updateStudentLessonState, getLessonSettings, updateLessonSettings, getAutoMissedPreview,
+  getNextLesson, getTodayForStudent, updateStudentLessonState, getLessonSettings, updateLessonSettings, getAutoMissedPreview, getLessonSummary, getLessonForecast,
 } from '../controllers/portalLessonController.js'
 import { denyStudentAccounts } from '../middleware/studentScope.js'
 
@@ -28,6 +28,8 @@ router.delete('/permanent/:id', requireAnyPermission('lesson.approve', 'lesson.l
 router.get('/progress/:studentId', requirePermission('lesson.read'), getStudentProgress)
 router.get('/curriculum-view/:studentId', requirePermission('lesson.read'), getStudentCurriculumView)
 // Daily-lesson history for one student — powers the student's own My Progress page
+router.get('/forecast/:studentId', requirePermission('lesson.read'), getLessonForecast)
+router.get('/summary/:studentId', requirePermission('lesson.read'), getLessonSummary)
 router.get('/history/:studentId', requirePermission('lesson.read'), getStudentLessonHistory)
 
 // Single lesson by ID — AFTER all specific routes

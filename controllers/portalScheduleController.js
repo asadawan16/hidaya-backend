@@ -12,6 +12,7 @@ import { SHIFT_WRAP_HOUR } from '../utils/shiftWindow.js'
 import { DST_SHIFT_MINUTES, shiftSlotTime, shiftSessionTime } from '../utils/dstShift.js'
 import ClassCall from '../models/ClassCall.js'
 import { prepareLesson, afterLessonSaved, LessonError } from '../services/lessonFlow.js'
+import { refreshRisk } from '../services/studentRisk.js'
 import { markMissed, refreshMissedStreak, CLEAR_MISSED, MISSED_REASONS, isStudentFault } from '../utils/sessionMissed.js'
 
 // Reasons a person can give on Mark missed; `not_started` is the job's.
@@ -749,6 +750,8 @@ export async function completeSession(req, res) {
     if (savedEntry) await afterLessonSaved(savedEntry, { isNew: firstSave, userId: req.user?._id })
     // A held class ends a missed-in-a-row streak (and a re-labelled missed one may shorten it).
     await refreshMissedStreak(session.studentId)
+    // Needs attention follows attendance too (a structured lesson already refreshed it).
+    if (savedEntry?.schemaVersion !== 2) await refreshRisk(session.studentId)
 
     emitToLiveBoard('live_board_changed', { action: 'completed', sessionId: session._id })
 
