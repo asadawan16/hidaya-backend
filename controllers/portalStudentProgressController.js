@@ -4,6 +4,7 @@
 // red flags), recent classes/absences, complaints, assessments, and awards.
 // Deliberately EXCLUDES all billing/fee data — this is an education view only.
 
+import { STUDENT_MISSED_EXPR, EXCUSED_MISSED_EXPR } from '../utils/sessionMissed.js'
 import Student from '../models/Student.js'
 import Assignment from '../models/Assignment.js'
 import ClassSession from '../models/ClassSession.js'
@@ -204,7 +205,9 @@ export async function getStudentProgressDetail(req, res) {
             _id: null,
             total: { $sum: 1 },
             completed: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] } },
-            missed: { $sum: { $cond: [{ $eq: ['$status', 'missed'] }, 1, 0] } },
+            // Only the student's own absences count as missed (Phase 2 A8).
+            missed: { $sum: { $cond: [STUDENT_MISSED_EXPR, 1, 0] } },
+            excused: { $sum: { $cond: [EXCUSED_MISSED_EXPR, 1, 0] } },
             late: { $sum: { $cond: [{ $eq: ['$attendance', 'late'] }, 1, 0] } },
           },
         },
@@ -369,6 +372,7 @@ export async function getStudentProgressDetail(req, res) {
         classesTotal: stats.total,
         classesCompleted: stats.completed,
         absences: stats.missed,
+        excusedAbsences: stats.excused || 0,
         lateCount: stats.late,
       },
       curriculum,

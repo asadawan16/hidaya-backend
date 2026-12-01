@@ -55,6 +55,9 @@ const lessonSettingsSchema = new mongoose.Schema({
     notifyRoles: { type: [String], default: () => ['coordinator', 'qci', 'qcm'] },
     // Off until the dry-run day has been checked with the client (plan §10.5).
     jobEnabled: { type: Boolean, default: false },
+    // When it was last switched on: the job only marks classes that ended
+    // after this, so switching it on never rewrites older history.
+    enabledAt: { type: Date },
   },
 
   // Hifz revision ladder in days (D2).

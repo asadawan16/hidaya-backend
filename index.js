@@ -69,6 +69,7 @@ import portalClassroomRoutes from './routes/portalClassroomRoutes.js'
 import classroomRoutes from './routes/classroomRoutes.js'
 import { webhook as classroomWebhook } from './controllers/classroomController.js'
 import { runClassroomJobs } from './services/classroom.js'
+import { runAutoMissed } from './services/autoMissed.js'
 import { isAllowedOrigin } from './config/sites.js'
 import { initSocket } from './config/socket.js'
 // import requestLogger from './middleware/requestLogger.js' // disabled 2026-08-02 — see app.use note below
@@ -310,4 +311,10 @@ server.listen(PORT, () => {
   // the classroom is entitled (CLASSROOM_FEATURES) and switched on.
   setTimeout(runClassroomJobs, 45 * 1000)
   setInterval(runClassroomJobs, 60 * 1000)
+
+  // Classes nobody started or completed, 3 h after their end → missed
+  // (not_started / tutor_absent / student_leave). Every 10 min; a no-op until
+  // Lesson settings → Missed classes switches it on.
+  setTimeout(runAutoMissed, 90 * 1000)
+  setInterval(runAutoMissed, 10 * 60 * 1000)
 })

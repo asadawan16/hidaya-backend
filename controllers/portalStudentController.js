@@ -1,4 +1,5 @@
 import Student from '../models/Student.js'
+import { STUDENT_MISSED_EXPR, EXCUSED_MISSED_EXPR } from '../utils/sessionMissed.js'
 import StudentStatusHistory from '../models/StudentStatusHistory.js'
 import Family from '../models/Family.js'
 import StudentRelationship from '../models/StudentRelationship.js'
@@ -550,7 +551,10 @@ export async function getStudentDetailExtended(req, res) {
             _id: null,
             total: { $sum: 1 },
             completed: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] } },
-            missed: { $sum: { $cond: [{ $eq: ['$status', 'missed'] }, 1, 0] } },
+            // Only the student's own absences; a class the tutor missed, nobody
+            // started or during leave is `excused` (Phase 2 A8).
+            missed: { $sum: { $cond: [STUDENT_MISSED_EXPR, 1, 0] } },
+            excused: { $sum: { $cond: [EXCUSED_MISSED_EXPR, 1, 0] } },
             scheduled: { $sum: { $cond: [{ $eq: ['$status', 'scheduled'] }, 1, 0] } },
             started: { $sum: { $cond: [{ $eq: ['$status', 'started'] }, 1, 0] } },
           },
@@ -646,7 +650,8 @@ export async function getStudentDetailExtended(req, res) {
         $group: {
           _id: { year: { $year: '$date' }, month: { $month: '$date' } },
           completed: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] } },
-          missed: { $sum: { $cond: [{ $eq: ['$status', 'missed'] }, 1, 0] } },
+          missed: { $sum: { $cond: [STUDENT_MISSED_EXPR, 1, 0] } },
+          excused: { $sum: { $cond: [EXCUSED_MISSED_EXPR, 1, 0] } },
         },
       },
       { $sort: { '_id.year': 1, '_id.month': 1 } },
@@ -659,7 +664,7 @@ export async function getStudentDetailExtended(req, res) {
       relationships,
       familyMembers,
       complaints,
-      classStats: classStats[0] || { total: 0, completed: 0, missed: 0, scheduled: 0, started: 0 },
+      classStats: classStats[0] || { total: 0, completed: 0, missed: 0, excused: 0, scheduled: 0, started: 0 },
       monthlyAttendance,
       assessments,
       curriculumProgress,

@@ -5,7 +5,7 @@ import {
   listPermanentLessons, submitPermanentLesson,
   approvePermanentLesson, rejectPermanentLesson, deletePermanentLesson,
   getStudentProgress, getStudentCurriculumView, getStudentLessonHistory,
-  getNextLesson, getTodayForStudent, updateStudentLessonState, getLessonSettings, updateLessonSettings,
+  getNextLesson, getTodayForStudent, updateStudentLessonState, getLessonSettings, updateLessonSettings, getAutoMissedPreview,
 } from '../controllers/portalLessonController.js'
 import { denyStudentAccounts } from '../middleware/studentScope.js'
 
@@ -35,6 +35,7 @@ router.get('/history/:studentId', requirePermission('lesson.read'), getStudentLe
 router.get('/next/:studentId', requirePermission('lesson.log'), denyStudentAccounts, getNextLesson)
 router.get('/today', getTodayForStudent)
 router.put('/state/:studentId', requirePermission('lesson.log'), denyStudentAccounts, updateStudentLessonState)
+router.get('/settings/missed-preview', requirePermission('lesson.settings'), denyStudentAccounts, getAutoMissedPreview)
 router.get('/settings', requireAnyPermission('lesson.log', 'lesson.settings'), denyStudentAccounts, getLessonSettings)
 router.put('/settings', requirePermission('lesson.settings'), denyStudentAccounts, updateLessonSettings)
 

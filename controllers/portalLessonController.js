@@ -3,6 +3,7 @@ import { isStudentAccount, rejectForeignStudent } from '../middleware/studentSco
 import LessonEntry from '../models/LessonEntry.js'
 import ClassSession from '../models/ClassSession.js'
 import LessonSettings from '../models/LessonSettings.js'
+import { previewAutoMissed } from '../services/autoMissed.js'
 import { prepareLesson, afterLessonSaved, nextLesson, updateLessonState, refLabel, LessonError } from '../services/lessonFlow.js'
 import { currentShiftDate } from './portalScheduleController.js'
 import PermanentLesson from '../models/PermanentLesson.js'
@@ -615,6 +616,14 @@ function lessonSettingsView(s) {
   }
 }
 
+// GET /settings/missed-preview (lesson.settings) — what the auto-missed job
+// would mark right now. Read-only: the client checks it before switching on.
+export async function getAutoMissedPreview(req, res) {
+  try {
+    res.json(await previewAutoMissed())
+  } catch (err) { lessonFail(res, err, 'Missed classes preview') }
+}
+
 // GET /settings — how classes open and the pop-up rules (anyone who logs lessons reads them).
 export async function getLessonSettings(req, res) {
   try {
@@ -649,6 +658,15 @@ export async function updateLessonSettings(req, res) {
     if (b.missed) {
       const m = clampInt(b.missed.autoMarkAfterMinutes, 30, 720); if (m != null) s.missed.autoMarkAfterMinutes = m
       const t = clampInt(b.missed.streakThreshold, 2, 10); if (t != null) s.missed.streakThreshold = t
+      if (typeof b.missed.jobEnabled === 'boolean' && b.missed.jobEnabled !== Boolean(s.missed.jobEnabled)) {
+        // Switching it on starts from now: classes that ended before are never rewritten.
+        s.missed.jobEnabled = b.missed.jobEnabled
+        if (b.missed.jobEnabled) s.missed.enabledAt = new Date()
+      }
+      if (Array.isArray(b.missed.notifyRoles)) {
+        const roles = b.missed.notifyRoles.map(String).filter(r => /^[a-z_]{2,40}$/.test(r))
+        s.missed.notifyRoles = [...new Set(roles)].slice(0, 10)
+      }
     }
     if (Array.isArray(b.testDay?.holidays)) s.testDay.holidays = [...new Set(b.testDay.holidays.map(String).filter(d => DAY.test(d)))].sort().slice(0, 60)
     if (b.testDay?.testDueDays != null) { const d = clampInt(b.testDay.testDueDays, 7, 90); if (d != null) s.testDay.testDueDays = d }

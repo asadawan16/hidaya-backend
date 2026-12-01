@@ -16,6 +16,7 @@ import { createNotification } from '../controllers/portalNotificationController.
 import { getPortalNamespace, emitToLiveBoard, emitToUser } from '../config/socket.js'
 import { tzDateInfo, currentShiftDate } from '../controllers/portalScheduleController.js'
 import { chat as aiChat } from './coachAi.js'
+import { markMissed, refreshMissedStreak, CLEAR_MISSED, classWhen } from '../utils/sessionMissed.js'
 
 /**
  * The classroom's rules, shared by the portal routes, the public student-link
@@ -582,10 +583,11 @@ async function studentArrived(call, at, first) {
     session.status = tutorIn ? 'started' : 'scheduled'
     if (tutorIn && !session.tutorStartedAt) session.tutorStartedAt = call.tutorFirstJoinedAt || at
     session.attendance = 'late'
-    session.missedBy = undefined
+    session.set(CLEAR_MISSED)
     if (session.notes === MISSED_NOTE) session.notes = ''
     session.actualStudentJoinTime = at
     await session.save()
+    await refreshMissedStreak(session.studentId)
     call.attendance.outcome = 'late'
     call.attendance.markedAt = new Date()
     await call.save()
@@ -1018,27 +1020,23 @@ const STUDENT_LEFT_AFTER_MIN = 3
 const STUDENT_LEFT_EARLY_MIN = 5
 
 async function markMissedByClassroom(session, call) {
-  session.status = 'missed'
-  session.attendance = 'no_show'
-  session.missedBy = 'classroom'
-  session.notes = session.notes || MISSED_NOTE
-  await session.save()
+  const when = classWhen(session)
+  const updated = await markMissed(session, {
+    reason: 'student_absent', by: 'classroom', auto: true,
+    notes: session.notes || MISSED_NOTE,
+    onlyFrom: ['scheduled', 'started'],
+    notify: {
+      tutor: { title: 'Class Marked Missed', body: `Your student did not join the classroom on ${when}, so the class was marked missed.` },
+      student: { title: 'Missed Class', body: `You missed your class on ${when}. Please contact your tutor to reschedule.` },
+    },
+  })
+  if (!updated) return
   call.attendance.outcome = 'missed'
   call.attendance.markedAt = new Date()
   await call.save()
   emitToLiveBoard('live_board_changed', { action: 'missed', sessionId: session._id })
   await livekit.sendRoomData(call.roomName, { type: 'attendance', outcome: 'missed' }, { topic: 'attendance' })
   await raiseAlert(call, { kind: 'student_absent' })
-
-  const when = new Date(session.date).toLocaleDateString()
-  const tu = await tutorUserId(session.tutorId)
-  if (tu) {
-    await createNotification({ userId: tu, type: 'session_missed', title: 'Class Marked Missed', body: `Your student did not join the classroom on ${when}, so the class was marked missed.`, payload: { sessionId: session._id } })
-  }
-  const st = await Student.findById(session.studentId).select('userId').lean()
-  if (st?.userId) {
-    await createNotification({ userId: st.userId, type: 'session_missed', title: 'Missed Class', body: `You missed your class on ${when}. Please contact your tutor to reschedule.`, payload: { sessionId: session._id } })
-  }
   pingMonitors(call)
 }
 

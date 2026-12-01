@@ -12,6 +12,10 @@ import { SHIFT_WRAP_HOUR } from '../utils/shiftWindow.js'
 import { DST_SHIFT_MINUTES, shiftSlotTime, shiftSessionTime } from '../utils/dstShift.js'
 import ClassCall from '../models/ClassCall.js'
 import { prepareLesson, afterLessonSaved, LessonError } from '../services/lessonFlow.js'
+import { markMissed, refreshMissedStreak, CLEAR_MISSED, MISSED_REASONS, isStudentFault } from '../utils/sessionMissed.js'
+
+// Reasons a person can give on Mark missed; `not_started` is the job's.
+const MANUAL_MISSED_REASONS = ['student_absent', 'tutor_absent', 'student_leave']
 
 // A started class is auto-completed once it has run this many minutes past its
 // scheduled start (classes are ~30 min, so 50 min means it's clearly over-running
@@ -73,7 +77,7 @@ export function currentShiftDate(base = new Date()) {
 // tail slots are already stored on the next day), and `scheduledStart` is an
 // 'HH:MM' Asia/Karachi wall-clock time. PKT is a fixed UTC+5 (no DST), so the real
 // start = PKT-day-midnight − 5h + scheduledStart.
-function sessionStartMs(session) {
+export function sessionStartMs(session) {
   const dateStr = tzDateInfo(session.date).dateStr
   const [h, m] = String(session.scheduledStart || '').split(':').map(Number)
   if (!Number.isFinite(h)) return null
@@ -82,7 +86,7 @@ function sessionStartMs(session) {
 
 // Absolute instant (ms) the class is scheduled to end. An end earlier on the
 // clock than the start means the class runs past midnight.
-function sessionEndMs(session) {
+export function sessionEndMs(session) {
   const startMs = sessionStartMs(session)
   const st = _toMin(session.scheduledStart)
   const en = _toMin(session.scheduledEnd)
@@ -692,7 +696,7 @@ export async function completeSession(req, res) {
     // completion time.
     if (session.status !== 'completed' || !session.autoEndedAt) session.autoEndedAt = new Date()
     session.status = 'completed'
-    session.missedBy = undefined
+    session.set(CLEAR_MISSED)
     // A form that says it left attendance alone (attendanceTouched: false) never
     // overwrites what is already recorded — e.g. the classroom's on-time / late,
     // which the tutor's form only knew as it was when they joined.
@@ -743,6 +747,8 @@ export async function completeSession(req, res) {
 
     await session.save()
     if (savedEntry) await afterLessonSaved(savedEntry, { isNew: firstSave, userId: req.user?._id })
+    // A held class ends a missed-in-a-row streak (and a re-labelled missed one may shorten it).
+    await refreshMissedStreak(session.studentId)
 
     emitToLiveBoard('live_board_changed', { action: 'completed', sessionId: session._id })
 
@@ -801,36 +807,16 @@ export async function markSessionMissed(req, res) {
       return res.status(400).json({ error: 'This class has not started yet — you cannot mark a future class as missed.' })
     }
 
-    session.status = 'missed'
-    session.attendance = 'no_show'
-    session.missedBy = await isOwnTutor(req, session) ? 'tutor' : 'oversight'
-    session.notes = req.body.notes || ''
-    await session.save()
-
-    // Notify tutor + student about the missed session
-    const when = session.date ? new Date(session.date).toLocaleDateString() : 'recently'
-    const tutorU = await User.findOne({ linkedTutorId: session.tutorId, status: 'active' }).select('_id').lean()
-    if (tutorU) {
-      await createNotification({
-        userId: tutorU._id,
-        type: 'session_missed',
-        title: 'Class Marked Missed',
-        body: `A class session on ${when} was marked as missed (student no-show).`,
-        payload: { sessionId: session._id },
-      })
-    }
-    const missedStudent = await Student.findById(session.studentId).select('userId').lean()
-    if (missedStudent?.userId) {
-      await createNotification({
-        userId: missedStudent.userId,
-        type: 'session_missed',
-        title: 'Missed Class',
-        body: `You missed your class on ${when}. Please contact your tutor to reschedule.`,
-        payload: { sessionId: session._id },
-      })
-    }
-
-    res.json(session)
+    // Why it was missed (A8): the tutor's button means the student didn't come,
+    // unless they say otherwise. Only a student absence counts against them.
+    const reason = MANUAL_MISSED_REASONS.includes(req.body.reason) ? req.body.reason : 'student_absent'
+    const updated = await markMissed(session, {
+      reason,
+      by: await isOwnTutor(req, session) ? 'tutor' : 'oversight',
+      notes: req.body.notes || '',
+    })
+    emitToLiveBoard('live_board_changed', { action: 'missed', sessionId: session._id })
+    res.json(updated)
   } catch (err) {
     console.error('Mark missed error:', err)
     res.status(500).json({ error: 'Server error' })
@@ -860,12 +846,13 @@ export async function resetSession(req, res) {
 
     session.status = 'scheduled'
     session.attendance = ''
-    session.missedBy = undefined
+    session.set(CLEAR_MISSED)
     session.tutorStartedAt = undefined
     session.actualStudentJoinTime = undefined
     session.computedDuration = undefined
     session.autoEndedAt = undefined
     await session.save()
+    if (prevStatus === 'missed' || prevStatus === 'completed') await refreshMissedStreak(session.studentId)
 
     emitToLiveBoard('live_board_changed', { action: 'reset', sessionId: session._id })
 
@@ -913,9 +900,18 @@ export async function updateSessionStatus(req, res) {
     const prevAttendance = session.attendance
     if (status !== undefined) session.status = status
     if (attendance !== undefined) session.attendance = attendance
-    if (session.status !== 'missed') session.missedBy = undefined
+    if (session.status !== 'missed') session.set(CLEAR_MISSED)
     else if (prevStatus !== 'missed') session.missedBy = 'oversight'
+    // Oversight can say why a class was missed; without a reason a newly missed
+    // class is the student's absence, as the old button meant.
+    if (session.status === 'missed') {
+      if (MISSED_REASONS.includes(req.body.missedReason)) session.missedReason = req.body.missedReason
+      else if (prevStatus !== 'missed') session.missedReason = 'student_absent'
+      session.autoMissed = undefined
+      if (attendance === undefined) session.attendance = session.missedReason === 'student_absent' ? 'no_show' : ''
+    }
     await session.save()
+    if (prevStatus !== session.status || prevStatus === 'missed') await refreshMissedStreak(session.studentId)
 
     emitToLiveBoard('live_board_changed', { action: 'status_edit', sessionId: session._id })
 
@@ -1548,9 +1544,12 @@ export async function getMyAttendanceSummary(req, res) {
       .limit(200)
       .lean()
 
-    let present = 0, late = 0, missed = 0
+    // A class the tutor missed, nobody started, or during leave is `excused`:
+    // it counts neither as present nor against the student (Phase 2 A8).
+    let present = 0, late = 0, missed = 0, excused = 0
     for (const s of sessions) {
-      if (s.status === 'missed' || s.attendance === 'no_show') missed++
+      if (s.status === 'missed' && !isStudentFault(s.missedReason)) excused++
+      else if (s.status === 'missed' || s.attendance === 'no_show') missed++
       else if (s.attendance === 'late') { present++; late++ }
       else present++ // completed / on_time
     }
@@ -1563,10 +1562,11 @@ export async function getMyAttendanceSummary(req, res) {
       track: s.slotId?.track || '',
       status: s.status,
       attendance: s.attendance || '',
+      missedReason: s.missedReason || '',
       present: s.status === 'completed' && s.attendance !== 'no_show',
     }))
 
-    res.json({ total: counted, present, late, missed, rate, recent })
+    res.json({ total: counted, present, late, missed, excused, rate, recent })
   } catch (err) {
     console.error('My attendance summary error:', err)
     res.status(500).json({ error: 'Server error' })
