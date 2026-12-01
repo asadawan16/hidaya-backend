@@ -1,5 +1,6 @@
 import Student from '../models/Student.js'
 import { STUDENT_MISSED_EXPR, EXCUSED_MISSED_EXPR } from '../utils/sessionMissed.js'
+import { LEAVING_REASON_KEYS } from '../utils/leavingReasons.js'
 import StudentStatusHistory from '../models/StudentStatusHistory.js'
 import Family from '../models/Family.js'
 import StudentRelationship from '../models/StudentRelationship.js'
@@ -310,6 +311,12 @@ export async function updateStudent(req, res) {
     const oldStatus = student.status
     const oldFamilyId = student.familyId?.toString()
 
+    // Setting a student to "left" needs a reason (D4) — checked before anything changes.
+    const leaving = data.status === 'left' && oldStatus !== 'left'
+    if (leaving && !LEAVING_REASON_KEYS.includes(data.leftReason)) {
+      return res.status(400).json({ error: 'Pick why the student left', code: 'reason_required' })
+    }
+
     // An empty referrer clears the link — '' is not a castable ObjectId
     if (data.referredByStudent === '') data.referredByStudent = null
 
@@ -358,6 +365,7 @@ export async function updateStudent(req, res) {
         status: data.status,
         effectiveDate: new Date(),
         comment: data.statusComment || '',
+        ...(leaving ? { reasonCode: data.leftReason, reasonNote: String(data.leftNote || '').slice(0, 500) } : {}),
         changedBy: req.userId,
       })
     }
@@ -414,13 +422,17 @@ export async function deleteStudent(req, res) {
 
 export async function changeStudentStatus(req, res) {
   try {
-    const { status, comment } = req.body
+    const { status, comment, reasonCode, reasonNote } = req.body
     if (!status) return res.status(400).json({ error: 'Status is required' })
 
     const student = await Student.findById(req.params.id)
     if (!student) return res.status(404).json({ error: 'Student not found' })
 
     const oldStatus = student.status
+    const leaving = status === 'left' && oldStatus !== 'left'
+    if (leaving && !LEAVING_REASON_KEYS.includes(reasonCode)) {
+      return res.status(400).json({ error: 'Pick why the student left', code: 'reason_required' })
+    }
     student.status = status
     await student.save()
 
@@ -429,6 +441,7 @@ export async function changeStudentStatus(req, res) {
       status,
       effectiveDate: new Date(),
       comment: comment || '',
+      ...(leaving ? { reasonCode, reasonNote: String(reasonNote || '').slice(0, 500) } : {}),
       changedBy: req.userId,
     })
 

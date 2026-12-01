@@ -424,6 +424,8 @@ export async function getStudentProgressDetail(req, res) {
         status: h.status,
         date: h.effectiveDate || h.createdAt,
         comment: h.comment || '',
+        reasonCode: h.reasonCode || '',
+        reasonNote: h.reasonNote || '',
         changedBy: h.changedBy?.displayName || h.changedBy?.email || '',
       })),
     })

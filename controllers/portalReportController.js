@@ -8,6 +8,7 @@ import { assessmentBreakdown } from '../utils/assessmentScore.js'
 import { parseRange } from '../services/lessonSummary.js'
 import { viewerStudentScope } from '../services/studentRisk.js'
 import { weakStudentsReport, absencesReport } from '../services/progressReports.js'
+import { retentionReport } from '../services/retentionReport.js'
 
 export async function getStudentReport(req, res) {
   try {
@@ -251,6 +252,17 @@ export async function getAbsences(req, res) {
     res.json(await absencesReport(await viewerStudentScope(req), parseRange(req.query)))
   } catch (err) {
     console.error('Absences report error:', err)
+    res.status(500).json({ error: 'Server error' })
+  }
+}
+
+// GET /reports/retention?from=YYYY-MM&to=YYYY-MM — per month: studying at the
+// start, joins, left by reason, retention %; totals and where joins came from (D4).
+export async function getRetention(req, res) {
+  try {
+    res.json(await retentionReport(req.query))
+  } catch (err) {
+    console.error('Retention report error:', err)
     res.status(500).json({ error: 'Server error' })
   }
 }
