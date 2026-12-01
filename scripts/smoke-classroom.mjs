@@ -51,6 +51,7 @@ const { default: publicClassLinkRoutes } = await import('../routes/publicClassLi
 const { webhook } = await import('../controllers/classroomController.js')
 const { setRoomServiceForTests } = await import('../services/livekit.js')
 const { runClassroomJobs, minutesPresent } = await import('../services/classroom.js')
+const { autoCompleteOverrunSessions } = await import('../controllers/portalScheduleController.js')
 
 let pass = 0, fail = 0
 const ok = (c, m, detail = '') => {
@@ -148,6 +149,7 @@ try {
   const zain = await mkStudent('HID504', 'Zain Raza')
   const hana = await mkStudent('HID505', 'Hana Iqbal')
   const away = await mkStudent('HID506', 'Away Student', { status: 'leave' })
+  const rida = await mkStudent('HID507', 'Rida Shah')
   const sUser = await mkUser('Ahmed Khan', 'student', { linkedStudentId: ahmed._id })
   const s2User = await mkUser('Sara Malik', 'student', { linkedStudentId: sara._id })
   await StudentClassLink.create({ student: omar._id, studentName: omar.name, rollNo: 'HID503', token: 'hid503', url: 'https://meet.google.com/omar-link' })
@@ -161,6 +163,7 @@ try {
   const sFuture = await mkSession(ahmed, 120)
   const sOther = await mkSession(sara, -2, tutor2)
   const sAway = await mkSession(away, -2)
+  const sLeaves = await mkSession(rida, -10)
 
   console.log('\nNot paid for: nothing exists')
   let r = await http('GET', '/portal/classroom/config', { user: tUser })
@@ -273,6 +276,8 @@ try {
     ok(r.status === 200 && r.data.waiting.length === 1 && r.data.waiting[0].identity === `student:${omar._id}`, 'tutor sees Omar waiting', r.data)
     r = await http('GET', '/classroom/room/state', { bearer: lJoin.data.token })
     ok(r.status === 200 && r.data.waiting.length === 0, 'the student does not see the waiting list')
+    r = await http('GET', '/portal/classroom/live', { user: qcm })
+    ok(r.data.rows.find(x => x.sessionId === String(sLink._id))?.state === 'waiting_admit', 'board: student in the waiting room with the tutor there → waiting_admit, not live')
     r = await http('POST', '/classroom/room/admit', { bearer: lJoin.data.token, body: { identity: `student:${omar._id}` } })
     ok(r.status === 403, 'a student cannot admit')
     r = await http('POST', '/classroom/room/admit', { bearer: t.data.token, body: { identity: `student:${omar._id}` } })
@@ -324,9 +329,56 @@ try {
   await runClassroomJobs()
   ok(await Notification.countDocuments({ userId: tUser._id, type: 'classroom_waiting' }) === 1, 'the waiting alert is sent once')
 
+  ok(sess.missedBy === 'classroom', 'the session records that the classroom marked it missed')
+  await StudentClassLink.create({ student: zain._id, studentName: zain.name, rollNo: 'HID504', token: 'hid504', url: 'https://meet.google.com/zain-link' })
+  r = await http('GET', '/class-links/student/hid504/classroom')
+  ok(r.data.available && r.data.sessionId === String(sMissed._id) && r.data.open, 'a late student link page still offers the classroom-missed class (not the Meet link)', r.data)
+  r = await http('POST', '/class-links/student/hid504/classroom/join')
+  ok(r.status === 200 && r.data.room === missedJoin.data.room, 'and they can join it')
   await hook('participant_joined', missedJoin.data.room, `student:${zain._id}`)
   sess = await ClassSession.findById(sMissed._id).lean()
-  ok(sess.status === 'started' && sess.attendance === 'late' && !sess.notes, 'Zain turns up after all → back to started, late', sess)
+  ok(sess.status === 'started' && sess.attendance === 'late' && !sess.notes && !sess.missedBy, 'Zain turns up after all → back to started, late', sess)
+
+  // A rollout-only student with no class on right now is kept off the old Meet link.
+  await ClassSlot.create({ studentId: zain._id, tutorId: tutor._id, dayOfWeek: 3, startTime: '21:00' })
+  await ClassSession.updateOne({ _id: sMissed._id }, { $set: { status: 'completed' } })
+  r = await http('GET', '/class-links/student/hid504/classroom')
+  ok(r.data.available === true && r.data.sessionId === null, 'no class now, all classes in the classroom → page stays in the classroom', r.data)
+  await StudentClassLink.create({ student: sara._id, studentName: sara.name, rollNo: 'HID502', token: 'hid502', url: 'https://meet.google.com/sara-link' })
+  await ClassSlot.create({ studentId: sara._id, tutorId: tutor2._id, dayOfWeek: 3, startTime: '21:00' })
+  await ClassSession.updateOne({ _id: sLate._id }, { $set: { status: 'completed' } })
+  r = await http('GET', '/class-links/student/hid502/classroom')
+  ok(r.data.available === false, 'a student with a Meet tutor too keeps the usual link when no classroom class is on', r.data)
+  await ClassSession.updateOne({ _id: sLate._id }, { $set: { status: 'started' } })
+  await ClassSession.updateOne({ _id: sMissed._id }, { $set: { status: 'started' } })
+
+  // Student came, then left early while the tutor stays → student_left (once), cleared when they return.
+  const lvJoin = await http('POST', `/portal/classroom/sessions/${sLeaves._id}/join`, { user: tUser })
+  await hook('participant_joined', lvJoin.data.room, `tutor:${tutor._id}`)
+  await hook('participant_joined', lvJoin.data.room, `student:${rida._id}`)
+  await hook('participant_left', lvJoin.data.room, `student:${rida._id}`)
+  await ClassCall.updateOne({ roomName: lvJoin.data.room }, { $set: { 'participants.$[p].intervals.$[].leftAt': new Date(Date.now() - 4 * 60_000) } }, { arrayFilters: [{ 'p.kind': 'student' }] })
+  lk.present.set(lvJoin.data.room, [`tutor:${tutor._id}`])
+  await runClassroomJobs()
+  await runClassroomJobs()
+  call = await ClassCall.findOne({ roomName: lvJoin.data.room }).lean()
+  ok(call.alerts.filter(a => a.kind === 'student_left').length === 1, 'student gone 4 min, 16 min before the end → one student_left alert', call.alerts.map(a => a.kind))
+  await hook('participant_joined', lvJoin.data.room, `student:${rida._id}`)
+  lk.present.set(lvJoin.data.room, [`tutor:${tutor._id}`, `student:${rida._id}`])
+  call = await ClassCall.findOne({ roomName: lvJoin.data.room }).lean()
+  ok(call.alerts.find(a => a.kind === 'student_left')?.resolvedAt, 'they came back → the alert is resolved')
+
+  // The overrun job never closes a class that is still on in the classroom, and
+  // counts from the scheduled start when the tutor came in early.
+  const overLive = await ClassSession.create({ studentId: rida._id, tutorId: tutor2._id, status: 'started', tutorStartedAt: new Date(Date.now() - 60 * 60_000), ...pktSlot(-60) })
+  await ClassCall.create({ sessionId: overLive._id, studentId: rida._id, tutorId: tutor2._id, roomName: `cls_${overLive._id}`, status: 'live' })
+  const overEarly = await ClassSession.create({ studentId: rida._id, tutorId: tutor2._id, status: 'started', tutorStartedAt: new Date(Date.now() - 53 * 60_000), ...pktSlot(-48) })
+  const overDone = await ClassSession.create({ studentId: rida._id, tutorId: tutor2._id, status: 'started', tutorStartedAt: new Date(Date.now() - 60 * 60_000), ...pktSlot(-60) })
+  await autoCompleteOverrunSessions()
+  const st = async (x) => (await ClassSession.findById(x._id).lean()).status
+  ok(await st(overLive) === 'started', 'overrun job: a class live in the classroom is left alone')
+  ok(await st(overEarly) === 'started', 'overrun job: started 5 min early, 48 min after the start → not yet')
+  ok(await st(overDone) === 'completed', 'overrun job: a plain over-running class is still closed')
 
   // The media server unreachable: the job must not read that as "everyone left".
   await ClassCall.updateOne({ roomName: lateTutor.data.room }, { $set: { 'participants.$[].intervals.$[].joinedAt': new Date(Date.now() - 6 * 60_000) } })
@@ -350,7 +402,7 @@ try {
   r = await http('GET', '/portal/classroom/live', { user: tUser })
   ok(r.status === 403, 'tutor has no board')
   r = await http('GET', '/portal/classroom/live', { user: qcm })
-  ok(r.status === 200 && r.data.rows.length === 7, 'QCM sees the pilot tutor\'s 7 classes this shift', r.data?.rows?.map(x => [x.student.name, x.state]))
+  ok(r.status === 200 && r.data.rows.length === 8, 'QCM sees the pilot tutor\'s 8 classes this shift', r.data?.rows?.map(x => [x.student.name, x.state]))
   const board = r.data
   const rowOf = (sid) => board.rows.find(x => x.sessionId === String(sid._id || sid)) || { alerts: [] }
   ok(rowOf(sWaiting).state === 'waiting' && rowOf(sWaiting).alerts.some(a => a.kind === 'tutor_late'), 'Hana\'s class: waiting, with its alert')

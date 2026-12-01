@@ -162,6 +162,16 @@ try {
   x = await ClassSession.findById(s7._id).lean()
   ok(x.needsLessonLog === false, 'completing again without a lesson does not re-flag a logged class')
 
+  console.log('\n1.1b The lesson form keeps attendance it did not change')
+  const s8 = await sess({ status: 'started', attendance: 'late' }) // set by the classroom during the call
+  await call(uA, 'POST', `/sessions/${s8._id}/complete`, { attendance: 'on_time', attendanceTouched: false, lesson: { items: item('5:1') } })
+  ok((await ClassSession.findById(s8._id).lean()).attendance === 'late', 'untouched form → the recorded "late" stays')
+  await call(uA, 'POST', `/sessions/${s8._id}/complete`, { attendance: 'no_show', attendanceTouched: true })
+  ok((await ClassSession.findById(s8._id).lean()).attendance === 'no_show', 'a tutor who picks a value on purpose changes it')
+  const s9 = await sess()
+  await call(uA, 'POST', `/sessions/${s9._id}/complete`, { attendance: 'on_time', attendanceTouched: false })
+  ok((await ClassSession.findById(s9._id).lean()).attendance === 'on_time', 'nothing recorded yet → the form value is used')
+
   console.log('\n0.5 Session generation skips students who are away')
   const day = addDays(currentShiftDate(), 3)
   const dow = dowOf(day)

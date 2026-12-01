@@ -152,9 +152,12 @@ function boardState(session, call, now) {
   if (session.status === 'missed') return 'missed'
   const present = presentOf(call)
   const tutorIn = present.some(p => p.kind === 'tutor')
-  const studentIn = present.some(p => p.kind === 'student')
+  const studentIn = present.some(p => p.kind === 'student' && !p.waiting)
+  const studentAtDoor = present.some(p => p.kind === 'student' && p.waiting)
   if (tutorIn && studentIn) return 'live'
-  if (tutorIn || studentIn) return 'waiting'
+  // In the waiting room with the tutor there: not a class until they're let in.
+  if (tutorIn && studentAtDoor) return 'waiting_admit'
+  if (tutorIn || studentIn || studentAtDoor) return 'waiting'
   if (call?.status === 'ended' || session.status === 'completed') return 'ended'
   const t = sessionTimes(session)
   if (t && now > t.startMs) return 'late'
@@ -208,7 +211,7 @@ export async function getLive(req, res) {
       }
     })
     // Live first, then waiting/late, then upcoming by time, then the finished.
-    const order = { live: 0, waiting: 1, late: 2, upcoming: 3, ended: 4, missed: 5 }
+    const order = { live: 0, waiting_admit: 1, waiting: 1, late: 2, upcoming: 3, ended: 4, missed: 5 }
     rows.sort((a, b) => (order[a.state] - order[b.state]) || String(a.startsAt).localeCompare(String(b.startsAt)))
     const counts = rows.reduce((m, r) => { m[r.state] = (m[r.state] || 0) + 1; return m }, {})
     res.json({ shift, rows, counts, features: state.features, now: new Date().toISOString() })

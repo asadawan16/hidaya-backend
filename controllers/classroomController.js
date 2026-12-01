@@ -2,7 +2,7 @@ import crypto from 'crypto'
 import { aiSecret, entitledFeatures } from '../config/classroom.js'
 import {
   ClassroomError, handleWebhookEvent, ingestAiEvents, roomCaller, roomState, admit, removeFromRoom,
-  endFromRoom, postChat, loadState, joinSession, currentClassroomSessionFor,
+  endFromRoom, postChat, loadState, joinSession, currentClassroomSessionFor, studentInClassroomOnly,
 } from '../services/classroom.js'
 import { receiveWebhook } from '../services/livekit.js'
 import StudentClassLink from '../models/StudentClassLink.js'
@@ -117,8 +117,11 @@ export async function studentLinkClassroom(req, res) {
     if (!link || !link.isActive) return res.json({ available: false })
     const state = await loadState()
     const next = await currentClassroomSessionFor(link.student, state)
-    if (!next) return res.json({ available: false })
-    res.json({ available: true, ...next })
+    if (next) return res.json({ available: true, ...next })
+    // No class on, but every class of theirs is in the classroom: the page goes
+    // there ("No class right now") rather than to an old meeting link.
+    if (await studentInClassroomOnly(link.student, state)) return res.json({ available: true, sessionId: null, open: false })
+    res.json({ available: false })
   } catch (err) { fail(res, err) }
 }
 

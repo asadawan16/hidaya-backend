@@ -42,6 +42,10 @@ const classSessionSchema = new mongoose.Schema({
     ref: 'LessonEntry',
   },
   notes: { type: String, trim: true, default: '' },
+  // Who marked the class missed: the tutor, the video classroom (student never
+  // joined — reopened if they turn up late), a job, or oversight. Absent on
+  // classes that were never missed and on rows from before the field.
+  missedBy: { type: String, enum: ['tutor', 'classroom', 'job', 'oversight'] },
   // Times carry the daylight-saving hour — see ClassSlot.dstShifted.
   dstShifted: { type: Boolean, default: false },
 }, { timestamps: true })

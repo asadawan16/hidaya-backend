@@ -6,7 +6,7 @@ import Student from '../models/Student.js'
 import TutorProfile from '../models/TutorProfile.js'
 import User from '../models/User.js'
 import Role from '../models/Role.js'
-import '../models/ClassSlot.js'
+import ClassSlot from '../models/ClassSlot.js'
 import {
   features as featureMap, livekitConfigured, livekitConfig, VIDEO_PRESETS, CRY_SENSITIVITY,
   IDENTITY_PREFIX, kindOfIdentity, roomNameFor,
@@ -517,6 +517,7 @@ async function studentArrived(call, at, first) {
     session.status = tutorIn ? 'started' : 'scheduled'
     if (tutorIn && !session.tutorStartedAt) session.tutorStartedAt = call.tutorFirstJoinedAt || at
     session.attendance = 'late'
+    session.missedBy = undefined
     if (session.notes === MISSED_NOTE) session.notes = ''
     session.actualStudentJoinTime = at
     await session.save()
@@ -527,6 +528,7 @@ async function studentArrived(call, at, first) {
     await livekit.sendRoomData(call.roomName, { type: 'attendance', outcome: 'late' }, { topic: 'attendance' })
     return
   }
+  await resolveAlert(call, 'student_left', at) // they came back
   if (!first) return
   if (!session.actualStudentJoinTime) session.actualStudentJoinTime = at
   // Never overwrite attendance someone set by hand.
@@ -646,6 +648,7 @@ function alertBody(kind, who, { durationSec } = {}) {
     case 'teacher_silent': return `${who}: the tutor has not spoken for ${mins || 'a few'} min while the student is in class.`
     case 'tutor_late': return `${who}: the student has been waiting ${mins ? `${mins} min ` : ''}and the tutor has not joined.`
     case 'student_absent': return `${who}: the student did not join, so the class was marked missed.`
+    case 'student_left': return `${who}: the student left ${mins ? `${mins} min ` : ''}before the end and has not come back; the tutor is still in class.`
     default: return who
   }
 }
@@ -925,12 +928,29 @@ async function sweepOne(sessionId, callId, { now, lateAfter, missedAfter, tutorL
         emitToUser(String(tu), 'classroom_waiting', { sessionId: String(session._id) })
       }
     }
+
+    // The child came, then left well before the end and hasn't come back while
+    // the tutor is still there → tell the monitors (once per class).
+    if (call.studentFirstJoinedAt && !studentIn && tutorIn) {
+      const lastLeft = Math.max(0, ...call.participants.filter(p => p.kind === 'student')
+        .flatMap(p => p.intervals.map(i => (i.leftAt ? new Date(i.leftAt).getTime() : 0))))
+      const earlyMs = t.endMs - lastLeft
+      if (lastLeft && now - lastLeft >= STUDENT_LEFT_AFTER_MIN * 60_000 && earlyMs >= STUDENT_LEFT_EARLY_MIN * 60_000) {
+        await raiseAlert(call, { kind: 'student_left', at: new Date(now), durationSec: Math.round(earlyMs / 1000) })
+      }
+    }
   }
 }
+
+// "Student left early": gone at least this long, and left at least this long
+// before the scheduled end (a goodbye a minute early is not an alert).
+const STUDENT_LEFT_AFTER_MIN = 3
+const STUDENT_LEFT_EARLY_MIN = 5
 
 async function markMissedByClassroom(session, call) {
   session.status = 'missed'
   session.attendance = 'no_show'
+  session.missedBy = 'classroom'
   session.notes = session.notes || MISSED_NOTE
   await session.save()
   call.attendance.outcome = 'missed'
@@ -955,6 +975,17 @@ async function markMissedByClassroom(session, call) {
 // ── Student link pages (/my-class/:token) ──────────────────────────────────
 
 /**
+ * True when every class this student has on the timetable is with a tutor who
+ * teaches in the classroom — their meeting link is then out of date, so the
+ * link page must never send them to it, even when no class is on right now.
+ */
+export async function studentInClassroomOnly(studentId, state) {
+  if (!state.on || !state.configured || !studentId) return false
+  const slots = await ClassSlot.find({ studentId, active: true }).select('tutorId').lean()
+  return slots.length > 0 && slots.every(s => tutorInRollout(state.settings, s.tutorId))
+}
+
+/**
  * The classroom session a student should join now (or next, today), if their
  * tutor teaches in the classroom. Null when the classroom isn't for them.
  */
@@ -963,7 +994,12 @@ export async function currentClassroomSessionFor(studentId, state) {
   const shift = currentShiftDate()
   const from = new Date(`${shift}T00:00:00Z`)
   const to = new Date(from.getTime() + 2 * 86400_000)
-  const sessions = await ClassSession.find({ studentId, date: { $gte: from, $lt: to }, status: { $in: ['scheduled', 'started'] } }).lean()
+  // A class the classroom marked missed stays open: a late student can still
+  // walk in, and that reopens it as late.
+  const sessions = await ClassSession.find({
+    studentId, date: { $gte: from, $lt: to },
+    $or: [{ status: { $in: ['scheduled', 'started'] } }, { status: 'missed', missedBy: 'classroom' }],
+  }).lean()
   const now = Date.now()
   const candidates = sessions
     .filter(s => tutorInRollout(state.settings, s.tutorId))

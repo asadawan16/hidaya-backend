@@ -10,6 +10,7 @@ import { createNotification, notifyRoles } from './portalNotificationController.
 import { emitToLiveBoard, emitToAll } from '../config/socket.js'
 import { SHIFT_WRAP_HOUR } from '../utils/shiftWindow.js'
 import { DST_SHIFT_MINUTES, shiftSlotTime, shiftSessionTime } from '../utils/dstShift.js'
+import ClassCall from '../models/ClassCall.js'
 
 // A started class is auto-completed once it has run this many minutes past its
 // scheduled start (classes are ~30 min, so 50 min means it's clearly over-running
@@ -103,6 +104,10 @@ function parseJoinTime(value) {
 // (lesson.approve / schedule.manage). Tutors may only act on their own classes.
 async function canActOnSession(req, session) {
   if (req.userPermissions?.has('lesson.approve') || req.userPermissions?.has('schedule.manage')) return true
+  return isOwnTutor(req, session)
+}
+
+async function isOwnTutor(req, session) {
   let mine = req.user?.linkedTutorId
   if (!mine) {
     const tp = await TutorProfile.findOne({ userId: req.userId }).select('_id').lean()
@@ -676,13 +681,18 @@ export async function completeSession(req, res) {
       return res.status(400).json({ error: 'This class has not started yet — you cannot complete a future class.' })
     }
 
-    const { attendance, actualStudentJoinTime, notes, lesson } = req.body
+    const { attendance, attendanceTouched, actualStudentJoinTime, notes, lesson } = req.body
 
     // Logging a lesson for a class that is already completed keeps its first
     // completion time.
     if (session.status !== 'completed' || !session.autoEndedAt) session.autoEndedAt = new Date()
     session.status = 'completed'
-    if (attendance) session.attendance = attendance
+    session.missedBy = undefined
+    // A form that says it left attendance alone (attendanceTouched: false) never
+    // overwrites what is already recorded — e.g. the classroom's on-time / late,
+    // which the tutor's form only knew as it was when they joined.
+    const keepAttendance = attendanceTouched === false && session.attendance
+    if (attendance && !keepAttendance) session.attendance = attendance
     if (notes) session.notes = notes
 
     const joinedAt = parseJoinTime(actualStudentJoinTime)
@@ -758,6 +768,7 @@ export async function markSessionMissed(req, res) {
 
     session.status = 'missed'
     session.attendance = 'no_show'
+    session.missedBy = await isOwnTutor(req, session) ? 'tutor' : 'oversight'
     session.notes = req.body.notes || ''
     await session.save()
 
@@ -814,6 +825,7 @@ export async function resetSession(req, res) {
 
     session.status = 'scheduled'
     session.attendance = ''
+    session.missedBy = undefined
     session.tutorStartedAt = undefined
     session.actualStudentJoinTime = undefined
     session.computedDuration = undefined
@@ -866,6 +878,8 @@ export async function updateSessionStatus(req, res) {
     const prevAttendance = session.attendance
     if (status !== undefined) session.status = status
     if (attendance !== undefined) session.attendance = attendance
+    if (session.status !== 'missed') session.missedBy = undefined
+    else if (prevStatus !== 'missed') session.missedBy = 'oversight'
     await session.save()
 
     emitToLiveBoard('live_board_changed', { action: 'status_edit', sessionId: session._id })
@@ -1092,7 +1106,7 @@ export async function autoCompleteOverrunSessions() {
     const cutoff = new Date(Date.now() - AUTO_COMPLETE_AFTER_MIN * 60000)
     // Use tutorStartedAt when present; otherwise fall back to updatedAt so legacy
     // stuck-live sessions (no start timestamp) are still closed out.
-    const stuck = await ClassSession.find({
+    const candidates = await ClassSession.find({
       status: 'started',
       $or: [
         { tutorStartedAt: { $lte: cutoff } },
@@ -1101,6 +1115,18 @@ export async function autoCompleteOverrunSessions() {
     })
       .populate('slotId', 'durationMinutes')
       .lean()
+    if (!candidates.length) return 0
+
+    // A tutor can start up to 5 min early, so count from the later of the two;
+    // and a class still going on in the video classroom is not over-running.
+    const liveCalls = await ClassCall.find({ sessionId: { $in: candidates.map(s => s._id) }, status: 'live' }).select('sessionId').lean()
+    const live = new Set(liveCalls.map(c => String(c.sessionId)))
+    const now = Date.now()
+    const stuck = candidates.filter(s => {
+      if (live.has(String(s._id))) return false
+      const started = Math.max(s.tutorStartedAt ? new Date(s.tutorStartedAt).getTime() : 0, sessionStartMs(s) || 0)
+      return !started || now - started >= AUTO_COMPLETE_AFTER_MIN * 60000
+    })
     if (!stuck.length) return 0
 
     const ids = stuck.map(s => s._id)
