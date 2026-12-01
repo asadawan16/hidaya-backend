@@ -218,11 +218,13 @@ try {
   const rep = res._json
   ok(rep.repeat?.freq === 'weekly', 'repeat saved')
   res = await call(tasks.updateTask, reqAs(tutor, [], { params: { id: String(rep._id) }, body: { status: 'done' } }))
+  ok(res._json.status === 'review', "the tutor's done goes to Review, not Done")
+  res = await call(tasks.updateTask, reqAs(admin, MANAGE, { params: { id: String(rep._id) }, body: { status: 'done' } }))
   let nextRep = await Task.findOne({ repeatOf: rep._id }).lean()
   ok(nextRep && nextRep.status === 'todo' && new Date(nextRep.dueDate).toISOString().slice(0, 10) === addDaysIso(today.iso, 7) && nextRep.checklist[0].done === false, 'finishing a weekly task makes next week\'s, checklist unticked')
   await call(tasks.updateTask, reqAs(tutor, [], { params: { id: String(rep._id) }, body: { status: 'todo' } }))
   ok(await Task.countDocuments({ repeatOf: rep._id }) === 0, 'un-finishing it takes back the untouched copy')
-  await call(tasks.updateTask, reqAs(tutor, [], { params: { id: String(rep._id) }, body: { status: 'done' } }))
+  await call(tasks.updateTask, reqAs(admin, MANAGE, { params: { id: String(rep._id) }, body: { status: 'done' } }))
   ok(await Task.countDocuments({ repeatOf: rep._id }) === 1, 'finishing it again makes exactly one copy')
   nextRep = await Task.findOne({ repeatOf: rep._id }).lean()
 
