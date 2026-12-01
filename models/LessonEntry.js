@@ -1,10 +1,55 @@
 import mongoose from 'mongoose'
 
+// ── Phase 2 (schemaVersion 2): structured lessons ─────────────────────────
+// Everything below is additive. Rows written before it (imported rows with
+// everything in customText, free-text `ayah`) keep rendering as they did; the
+// server still composes fromUnit/toUnit/ayah from `ref` so older readers and
+// the mobile app see the same strings.
+
+// What was read, by reference — never the text itself (the text is static
+// files on the frontend). Quran: surah:ayah range (+ para/page as typed);
+// Qaida: lesson/page/line range; item: a curriculum item (kalima, dua…).
+const lessonRefSchema = new mongoose.Schema({
+  kind: { type: String, enum: ['quran', 'qaida', 'item'], required: true },
+  surah: { type: Number, min: 1, max: 114 },
+  ayahFrom: { type: Number, min: 1 },
+  // A range may run into the next surah: surahTo + ayahTo.
+  surahTo: { type: Number, min: 1, max: 114 },
+  ayahTo: { type: Number, min: 1 },
+  juz: { type: Number, min: 1, max: 30 },
+  pageFrom: { type: Number, min: 1 },
+  pageTo: { type: Number, min: 1 },
+  qaidaLesson: { type: Number, min: 1 },
+  qaidaPage: { type: Number, min: 1 },
+  lineFrom: { type: Number, min: 1 },
+  lineTo: { type: Number, min: 1 },
+}, { _id: false })
+
+// One mistake the tutor tapped: a word (verseKey + 1-based position) or a
+// Qaida cell, and optionally the letter-unit inside it (`unitIndex`, from
+// src/lib/arabic decomposeWord) and what was wrong with it.
+const mistakeSchema = new mongoose.Schema({
+  verseKey: { type: String, trim: true }, // "2:255"
+  position: { type: Number, min: 1 },     // word position in the ayah
+  qaidaLesson: { type: Number },
+  qaidaPage: { type: Number },
+  qaidaLine: { type: Number },
+  cell: { type: Number, min: 0 },         // cell index on the Qaida line
+  unitIndex: { type: Number, min: 0 },    // letter-unit inside the word
+  mark: { type: String, trim: true, default: '' }, // the letter/harakat as shown, e.g. "دً"
+  kind: { type: String, enum: ['letter', 'harakat', 'madd', 'tajweed', 'memory'], default: 'letter' },
+  note: { type: String, trim: true, default: '' },
+  by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+}, { _id: true })
+
+export const LESSON_QUALITY = ['not_good', 'normal', 'good', 'excellent', 'superb']
+
 const lessonItemSchema = new mongoose.Schema({
+  // Required for the classic rows; a structured row (`ref`) may stand alone.
   curriculumItemId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'CurriculumItem',
-    required: true,
+    required: function () { return !this.ref?.kind },
   },
   // Human-readable coverage strings — composed on the client from the structured
   // fields below and kept for backward-compatible display of older entries.
@@ -22,7 +67,30 @@ const lessonItemSchema = new mongoose.Schema({
   // Hifz portion type for this item: sabaq (new), sabqi (recent revision),
   // manzil (old revision). Empty for non-Hifz or unspecified.
   portion: { type: String, enum: ['', 'new', 'sabqi', 'manzil'], default: '' },
+  // Phase 2
+  ref: { type: lessonRefSchema, default: undefined },
+  words: { type: Number, min: 0 },              // server-computed from ref
+  quality: { type: String, enum: [...LESSON_QUALITY, ''], default: '' },
+  repeat: { type: Boolean },                    // server: this portion was read before
+  mistakes: { type: [mistakeSchema], default: undefined },
 }, { _id: true })
+
+// The class's opening, checklist and revision pop-ups (A3/A4).
+const openingSchema = new mongoose.Schema({
+  dua: { type: Boolean, default: false },
+  durood: { type: Boolean, default: false },
+}, { _id: false })
+const checkSchema = new mongoose.Schema({
+  key: { type: String, required: true, trim: true },
+  label: { type: String, trim: true, default: '' },
+  done: { type: Boolean, default: false },
+}, { _id: false })
+const popupSchema = new mongoose.Schema({
+  key: { type: String, required: true, trim: true }, // qaida_lines | kalima | ayat_ul_kursi | iman_mufassal | iman_mujmal
+  ref: { type: lessonRefSchema, default: undefined },
+  contentKey: { type: String, trim: true, default: '' }, // e.g. kalima-tayyab
+  result: { type: String, enum: ['good', 'weak', 'skipped', ''], default: '' },
+}, { _id: false })
 
 const lessonEntrySchema = new mongoose.Schema({
   sessionId: {
@@ -50,6 +118,13 @@ const lessonEntrySchema = new mongoose.Schema({
   items: [lessonItemSchema],
   customText: { type: String, trim: true, default: '' },
   notes: { type: String, trim: true, default: '' },
+  // Phase 2 — absent on older rows.
+  schemaVersion: { type: Number },
+  wordsRead: { type: Number, min: 0 },
+  quality: { type: String, enum: [...LESSON_QUALITY, ''] },
+  opening: { type: openingSchema, default: undefined },
+  checklist: { type: [checkSchema], default: undefined },
+  popups: { type: [popupSchema], default: undefined },
 }, { timestamps: true })
 
 lessonEntrySchema.index({ studentId: 1, date: -1 })

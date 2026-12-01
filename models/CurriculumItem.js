@@ -3,7 +3,7 @@ import mongoose from 'mongoose'
 const curriculumItemSchema = new mongoose.Schema({
   track: {
     type: String,
-    enum: ['qaida', 'quran', 'hifz', 'kalima', 'dua', 'namaz', 'islamic_study', 'tafseer'],
+    enum: ['qaida', 'quran', 'hifz', 'kalima', 'dua', 'namaz', 'islamic_study', 'tafseer', 'ahadith'],
     required: true,
   },
   type: {
@@ -30,6 +30,12 @@ const curriculumItemSchema = new mongoose.Schema({
     pageNumber: { type: Number },
     // Total pages within this item (e.g. a Quran para has 20 pages). 0/undefined = untracked.
     totalPages: { type: Number, min: 0 },
+    // Phase 2: the item's Arabic, where to find its text in the content files
+    // (e.g. "kalimas:kalima-tayyab", "duas:dua-1", "quran:2:255"), and how many
+    // words it has — so reading it counts towards the day's words.
+    arabic: { type: String, trim: true },
+    contentRef: { type: String, trim: true },
+    wordCount: { type: Number, min: 0 },
   },
   active: { type: Boolean, default: true },
 }, { timestamps: true })

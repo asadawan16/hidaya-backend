@@ -24,7 +24,9 @@ export const PERMISSIONS = {
   // briefly then blurs). Keeps tutors from browsing lessons there; they review
   // lessons via a student's Progress page instead. Opt-in per role — see
   // RESTRICTION_PERMISSIONS below.
-  lesson: ['lesson.read', 'lesson.log', 'lesson.approve', 'lesson.log_only'],
+  // lesson.settings — Phase 2: how classes open (dua, durood), revision pop-ups,
+  // missed-class rules, holidays (the Lesson settings page).
+  lesson: ['lesson.read', 'lesson.log', 'lesson.approve', 'lesson.log_only', 'lesson.settings'],
 
   // Assessments / exams
   assessment: ['assessment.read', 'assessment.create', 'assessment.template_manage'],
@@ -226,7 +228,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   principal: [
     'student.read', 'student.approve', 'enrollment.read', 'enrollment.update',
     'tutor.read', 'assignment.read',
-    'lesson.read', 'assessment.read',
+    'lesson.read', 'lesson.settings', 'assessment.read',
     'notice.read', 'notice.create', 'notice.manage',
     'complaint.read', 'complaint.create', 'complaint.update', 'complaint.delete',
     'report.read', 'report.generate',

@@ -1,0 +1,65 @@
+import mongoose from 'mongoose'
+
+/**
+ * Where one student is in their lessons — one document per student, kept up to
+ * date as lessons are saved (Phase 2). It is a cache of what the lessons say,
+ * so the class runner can open with "continue from" and the right revision
+ * pop-ups in one read; it never holds Quran or Qaida text.
+ */
+const studentLessonStateSchema = new mongoose.Schema({
+  studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Student', required: true, unique: true },
+
+  // The last place read — "continue from" in the lesson picker.
+  quran: {
+    surah: { type: Number, min: 1, max: 114 },
+    ayah: { type: Number, min: 1 },
+    page: { type: Number, min: 1 },
+    juz: { type: Number, min: 1, max: 30 },
+    at: { type: Date },
+  },
+  qaida: {
+    lesson: { type: Number, min: 1 },
+    page: { type: Number, min: 1 },
+    line: { type: Number, min: 1 },
+    at: { type: Date },
+  },
+
+  // Classes held with a structured lesson — what the pop-up rules count.
+  classCount: { type: Number, default: 0, min: 0 },
+  // Weak or returning students get Qaida revision lines before every lesson.
+  revisionMode: { type: Boolean, default: false },
+
+  // The parents' checklist for the start of class (wudu, namaz…), per student.
+  checklist: [{ _id: false, key: { type: String, required: true, trim: true }, label: { type: String, required: true, trim: true } }],
+
+  // classCount when each revision pop-up last came up.
+  lastShown: {
+    kalima: { type: Number },
+    kalimaKey: { type: String, trim: true }, // which kalima, so they take turns
+    ayat_ul_kursi: { type: Number },
+    iman_mufassal: { type: Number },
+    iman_mujmal: { type: Number },
+    qaida_lines: { type: Number },
+  },
+
+  // Missed classes in a row that were the student's own absence (A8).
+  missedStreak: {
+    count: { type: Number, default: 0 },
+    startedAt: { type: Date },
+    alertedAt: { type: Date },
+  },
+
+  // Needs-attention score (A6), recomputed on lesson save and nightly.
+  risk: {
+    score: { type: Number, min: 0, max: 99 },
+    reason: { type: String, default: '' },
+    tag: { type: String, default: '' },
+    signals: [{ type: String }],
+    computedAt: { type: Date },
+  },
+
+  // A target date to finish the Quran, for the forecast (A7).
+  targetKhatmDate: { type: Date },
+}, { timestamps: true })
+
+export default mongoose.model('StudentLessonState', studentLessonStateSchema)

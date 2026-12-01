@@ -46,6 +46,15 @@ const classSessionSchema = new mongoose.Schema({
   // joined — reopened if they turn up late), a job, or oversight. Absent on
   // classes that were never missed and on rows from before the field.
   missedBy: { type: String, enum: ['tutor', 'classroom', 'job', 'oversight'] },
+  // Phase 2 (A8): why it was missed — only `student_absent` counts against the
+  // student — and whether a job marked it rather than a person.
+  missedReason: { type: String, enum: ['student_absent', 'tutor_absent', 'not_started', 'student_leave'] },
+  autoMissed: { type: Boolean },
+  // Phase 2 (D3): a monthly test day class, taught by another tutor.
+  testDay: { type: Boolean },
+  originalTutorId: { type: mongoose.Schema.Types.ObjectId, ref: 'TutorProfile' },
+  // Phase 2 (A3): the subject the tutor opened the class with.
+  lessonChoice: { type: String, trim: true },
   // Times carry the daylight-saving hour — see ClassSlot.dstShifted.
   dstShifted: { type: Boolean, default: false },
 }, { timestamps: true })

@@ -25,6 +25,9 @@ import CurriculumItem from '../models/CurriculumItem.js'
 import Assignment from '../models/Assignment.js'
 import TutorChangeRequest from '../models/TutorChangeRequest.js'
 import LessonEntry from '../models/LessonEntry.js'
+import StudentLessonState from '../models/StudentLessonState.js'
+import ReviseItem from '../models/ReviseItem.js'
+import LessonSettings from '../models/LessonSettings.js'
 import PermanentLesson from '../models/PermanentLesson.js'
 import Assessment from '../models/Assessment.js'
 import AssessmentTemplate from '../models/AssessmentTemplate.js'
@@ -95,6 +98,9 @@ export const EXPORT_COLLECTIONS = [
   { folder: 'academic', file: 'assignments', label: 'Tutor assignments', model: Assignment },
   { folder: 'academic', file: 'tutor-change-requests', label: 'Tutor change requests', model: TutorChangeRequest },
   { folder: 'academic', file: 'lesson-entries', label: 'Daily lessons', model: LessonEntry },
+  { folder: 'academic', file: 'student-lesson-state', label: 'Where each student is in their lessons', model: StudentLessonState },
+  { folder: 'academic', file: 'revise-items', label: 'Portions to revise (weak / mistakes)', model: ReviseItem },
+  { folder: 'academic', file: 'lesson-settings', label: 'Lesson settings', model: LessonSettings },
   { folder: 'academic', file: 'permanent-lessons', label: 'Permanent lessons', model: PermanentLesson },
   { folder: 'academic', file: 'assessments', label: 'Assessments', model: Assessment },
   { folder: 'academic', file: 'assessment-templates', label: 'Assessment templates', model: AssessmentTemplate },
