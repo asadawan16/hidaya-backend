@@ -17,6 +17,8 @@ import { collectDues, totalsByCurrency, duesSummary } from '../services/feeDues.
 import { getReminderSettings, sendDayBeforeReminder, sendDailyDigest } from '../services/feeReminders.js'
 import { isOnLeaveOn } from '../utils/studentLeave.js'
 
+const FEE_PAYMENT_METHODS = FeePayment.schema.path('method').enumValues
+
 function computeStatus(rec) {
   if (rec.status === 'waived') return 'waived'
   if (!rec.amountPaid || rec.amountPaid <= 0) return 'pending'
@@ -540,6 +542,23 @@ export async function listFeePayments(req, res) {
     if (studentId) elem.studentId = studentId
     if (Object.keys(elem).length) filter.allocations = { $elemMatch: elem }
 
+    // How many payments (and how much, per currency) came by each method in
+    // this period, before the method filter, so the filter pills can show it.
+    const byMethod = await FeePayment.aggregate([
+      { $match: filter },
+      { $group: { _id: { method: '$method', currency: '$currency' }, count: { $sum: 1 }, amount: { $sum: '$amount' } } },
+    ])
+    const methodCounts = {}
+    for (const g of byMethod) {
+      const m = (methodCounts[g._id.method] ||= { count: 0, totals: {} })
+      m.count += g.count
+      m.totals[g._id.currency || ''] = (m.totals[g._id.currency || ''] || 0) + g.amount
+    }
+
+    // ?method=website or ?method=wise,remitly — where the money came from
+    const methods = String(req.query.method || '').split(',').map(m => m.trim()).filter(m => FEE_PAYMENT_METHODS.includes(m))
+    if (methods.length) filter.method = { $in: methods }
+
     const total = await FeePayment.countDocuments(filter)
     const records = await FeePayment.find(filter)
       .populate('allocations.studentId', 'name rollNo')
@@ -551,7 +570,7 @@ export async function listFeePayments(req, res) {
       .limit(limit)
       .lean()
 
-    res.json({ records, total, page, pages: Math.max(1, Math.ceil(total / limit)) })
+    res.json({ records, total, page, pages: Math.max(1, Math.ceil(total / limit)), methodCounts })
   } catch (err) {
     console.error('List fee payments error:', err)
     res.status(500).json({ error: 'Server error' })
