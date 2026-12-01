@@ -244,6 +244,14 @@ try {
     ok(r.status === 200 && r.data.classes.length === 1 && r.data.classes[0].lesson.items[0].mistakes.length === 1, 'the student sees today\'s class and its marks — only their own', r.data?.classes?.length)
     ok((await call(admin, 'GET', '/lessons/today')).status === 403, '/today is for student accounts')
 
+    r = await call(tUser, 'GET', `/schedule/sessions/${s1._id}`)
+    ok(r.status === 200 && r.data.studentId?.name === 'Ayesha', 'GET one session: its own tutor can load it (the lesson page)')
+    const otherTutor = await mk('tutor2', 'tutor')
+    r = await call(otherTutor, 'GET', `/schedule/sessions/${s1._id}`)
+    ok(r.status === 404, 'another tutor cannot')
+    r = await call(sUser, 'GET', `/schedule/sessions/${s1._id}`)
+    ok(r.status === 200, "the class's own student account can")
+
     console.log('\nOlder readers keep working')
     r = await call(admin, 'GET', `/lessons/history/${student._id}?limit=50`)
     const row = r.data.records.find(x => String(x._id) === String(e1._id))

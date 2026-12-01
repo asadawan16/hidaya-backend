@@ -763,6 +763,30 @@ export async function completeSession(req, res) {
   }
 }
 
+// GET /sessions/:id — one class with its student, tutor and lesson (the lesson
+// page loads it). Tutors see their own classes, students their own; anyone
+// who manages the schedule or approves lessons sees any.
+export async function getSession(req, res) {
+  try {
+    if (!/^[a-f0-9]{24}$/i.test(String(req.params.id))) return res.status(404).json({ error: 'Session not found' })
+    const session = await ClassSession.findById(req.params.id)
+      .populate('studentId', 'name rollNo status performanceTags')
+      .populate('tutorId', 'name tutorId')
+      .populate('slotId', 'track durationMinutes')
+      .lean()
+    if (!session) return res.status(404).json({ error: 'Session not found' })
+    if (isStudentAccount(req)) {
+      if (String(session.studentId?._id) !== String(req.user.linkedStudentId)) return res.status(404).json({ error: 'Session not found' })
+    } else if (!(await canActOnSession(req, { tutorId: session.tutorId?._id }))) {
+      return res.status(404).json({ error: 'Session not found' })
+    }
+    res.json(session)
+  } catch (err) {
+    console.error('Get session error:', err)
+    res.status(500).json({ error: 'Server error' })
+  }
+}
+
 export async function markSessionMissed(req, res) {
   try {
     const session = await ClassSession.findById(req.params.id)

@@ -4,7 +4,7 @@ import { portalAuth, requirePermission, requireRole } from '../middleware/portal
 import {
   listSlots, createSlot, updateSlot, deleteSlot,
   listSessions, createSession, updateSession, deleteSession,
-  startSession, completeSession, markSessionMissed, resetSession, updateSessionStatus, forceCompleteSession,
+  startSession, completeSession, getSession, markSessionMissed, resetSession, updateSessionStatus, forceCompleteSession,
   getLiveBoard, getMyLiveSessions, getMyUnloggedSessions, generateSessionsForDate, getBoard, getSlotBoard,
   getScheduleConfig, updateScheduleConfig, previewDaylightSaving, updateDaylightSaving, getMyAttendanceSummary,
 } from '../controllers/portalScheduleController.js'
@@ -35,6 +35,7 @@ router.get('/slot-board', requirePermission('schedule.read'), denyStudentAccount
 router.get('/sessions', requirePermission('schedule.read'), listSessions)
 router.post('/sessions', requirePermission('schedule.manage'), createSession)
 router.post('/sessions/generate', requirePermission('schedule.manage'), generateSessionsForDate)
+router.get('/sessions/:id', requirePermission('schedule.read'), getSession)
 router.post('/sessions/:id/start', requirePermission('lesson.log'), startSession)
 router.post('/sessions/:id/complete', requirePermission('lesson.log'), completeSession)
 router.post('/sessions/:id/missed', requirePermission('lesson.log'), markSessionMissed)
