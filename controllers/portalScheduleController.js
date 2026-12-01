@@ -78,6 +78,39 @@ function sessionStartMs(session) {
   return Date.parse(`${dateStr}T00:00:00Z`) + ((h - 5) * 60 + (m || 0)) * 60000
 }
 
+// Absolute instant (ms) the class is scheduled to end. An end earlier on the
+// clock than the start means the class runs past midnight.
+function sessionEndMs(session) {
+  const startMs = sessionStartMs(session)
+  const st = _toMin(session.scheduledStart)
+  const en = _toMin(session.scheduledEnd)
+  if (startMs == null || st == null || en == null) return null
+  return startMs + (en > st ? en - st : 1440 - st + en) * 60000
+}
+
+// A join time from the browser. A bare 'YYYY-MM-DDTHH:MM' (an <input
+// type="datetime-local"> value, no zone) is a Pakistan wall-clock time — the
+// server may run in UTC, so it is never read in the server's own zone.
+function parseJoinTime(value) {
+  if (!value) return null
+  const str = String(value).trim()
+  const naive = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(str)
+  const d = new Date(naive ? `${str}+05:00` : str)
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
+// The tutor who owns this session, or someone allowed to log for any tutor
+// (lesson.approve / schedule.manage). Tutors may only act on their own classes.
+async function canActOnSession(req, session) {
+  if (req.userPermissions?.has('lesson.approve') || req.userPermissions?.has('schedule.manage')) return true
+  let mine = req.user?.linkedTutorId
+  if (!mine) {
+    const tp = await TutorProfile.findOne({ userId: req.userId }).select('_id').lean()
+    mine = tp?._id
+  }
+  return !!mine && String(mine) === String(session.tutorId)
+}
+
 // True when the class has not begun yet (with a small grace for clock skew).
 // Used to stop tutors completing / missing / starting a *future* class — e.g. at
 // 10:26 PM they must not action a class that starts at 1:00 AM on the same shift.
@@ -85,6 +118,21 @@ function sessionStartsInFuture(session, graceMin = 5) {
   const startMs = sessionStartMs(session)
   if (startMs == null) return false
   return startMs - graceMin * 60000 > Date.now()
+}
+
+// A student who has left, or whose leave covers this shift-day. Leave runs from
+// leaveStartDate (or open-ended before) up to the day before expectedResumeDate
+// (or open-ended after), compared as PKT calendar dates.
+export function isAwayOn(student, dateStr) {
+  if (!student) return false
+  if (student.status === 'left') return true
+  if (student.status !== 'leave') return false
+  const day = String(dateStr).slice(0, 10)
+  const from = student.leaveStartDate ? tzDateInfo(student.leaveStartDate).dateStr : null
+  const until = student.expectedResumeDate ? tzDateInfo(student.expectedResumeDate).dateStr : null
+  if (from && day < from) return false
+  if (until && day >= until) return false
+  return true
 }
 
 // Create any missing sessions for the given date from active slots on that weekday.
@@ -114,8 +162,15 @@ export async function generateSessionsForDay(dateStr) {
     existingKeys.add(`${s.slotId}|shift:${isAfterMidnightTail(s.scheduledStart) ? addDaysStr(physical, -1) : physical}`)
   }
 
+  // Students who have left, or are on leave that day, get no class — otherwise
+  // their sessions sit there to be marked missed.
+  const students = await Student.find({ _id: { $in: [...new Set(slots.map(s => String(s.studentId)))] } })
+    .select('status leaveStartDate expectedResumeDate').lean()
+  const away = new Set(students.filter(st => isAwayOn(st, dateStr)).map(st => String(st._id)))
+
   const toCreate = []
   for (const slot of slots) {
+    if (away.has(String(slot.studentId))) continue
     const targetDate = physicalDateForSlot(dateStr, slot.startTime)
     if (existingKeys.has(`${slot._id}|${targetDate}`) || existingKeys.has(`${slot._id}|shift:${dateStr}`)) continue
     const [h, m] = slot.startTime.split(':').map(Number)
@@ -611,6 +666,9 @@ export async function completeSession(req, res) {
   try {
     const session = await ClassSession.findById(req.params.id)
     if (!session) return res.status(404).json({ error: 'Session not found' })
+    if (!(await canActOnSession(req, session))) {
+      return res.status(403).json({ error: 'You can only complete your own classes.' })
+    }
 
     // Block completing a class that has not started yet (managers can override).
     const canOverrideTime = req.userPermissions?.has('schedule.manage')
@@ -620,25 +678,23 @@ export async function completeSession(req, res) {
 
     const { attendance, actualStudentJoinTime, notes, lesson } = req.body
 
+    // Logging a lesson for a class that is already completed keeps its first
+    // completion time.
+    if (session.status !== 'completed' || !session.autoEndedAt) session.autoEndedAt = new Date()
     session.status = 'completed'
-    session.autoEndedAt = new Date()
     if (attendance) session.attendance = attendance
     if (notes) session.notes = notes
 
-    if (actualStudentJoinTime) {
-      session.actualStudentJoinTime = new Date(actualStudentJoinTime)
-      const endParts = session.scheduledEnd.split(':').map(Number)
-      const joinTime = new Date(actualStudentJoinTime)
-      const endMinutes = endParts[0] * 60 + endParts[1]
-      const joinMinutes = joinTime.getHours() * 60 + joinTime.getMinutes()
-      session.computedDuration = Math.max(0, endMinutes - joinMinutes)
+    const joinedAt = parseJoinTime(actualStudentJoinTime)
+    if (joinedAt) {
+      session.actualStudentJoinTime = joinedAt
+      const endMs = sessionEndMs(session)
+      if (endMs != null) session.computedDuration = Math.max(0, Math.round((endMs - joinedAt.getTime()) / 60000))
     }
 
-    // Create lesson entry if provided
     if (lesson && lesson.items?.length > 0) {
       const LessonEntry = (await import('../models/LessonEntry.js')).default
-      const entry = await LessonEntry.create({
-        sessionId: session._id,
+      const fields = {
         studentId: session.studentId,
         tutorId: session.tutorId,
         date: session.date,
@@ -648,10 +704,22 @@ export async function completeSession(req, res) {
         items: lesson.items,
         customText: lesson.customText || '',
         notes: lesson.notes || '',
-      })
+      }
+      // One lesson per class: logging it again (the unlogged prompt, a second tab,
+      // a retry) updates the entry already there instead of adding another.
+      let entry = session.lessonEntryId ? await LessonEntry.findById(session.lessonEntryId) : null
+      if (!entry) entry = await LessonEntry.findOne({ sessionId: session._id }).sort({ createdAt: 1 })
+      if (entry) {
+        entry.set(fields)
+        await entry.save()
+      } else {
+        entry = await LessonEntry.create({ sessionId: session._id, ...fields })
+      }
       session.lessonEntryId = entry._id
-      // A lesson was logged — clear the "needs lesson" flag set by auto/force complete.
       session.needsLessonLog = false
+    } else if (!session.lessonEntryId) {
+      // Completed without a lesson — keep asking the tutor for it.
+      session.needsLessonLog = true
     }
 
     await session.save()
@@ -678,6 +746,9 @@ export async function markSessionMissed(req, res) {
   try {
     const session = await ClassSession.findById(req.params.id)
     if (!session) return res.status(404).json({ error: 'Session not found' })
+    if (!(await canActOnSession(req, session))) {
+      return res.status(403).json({ error: 'You can only mark your own classes as missed.' })
+    }
 
     // Block marking a not-yet-started class as missed (managers can override).
     const canOverrideTime = req.userPermissions?.has('schedule.manage')
