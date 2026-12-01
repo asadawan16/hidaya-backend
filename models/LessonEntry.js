@@ -125,6 +125,11 @@ const lessonEntrySchema = new mongoose.Schema({
   opening: { type: openingSchema, default: undefined },
   checklist: { type: [checkSchema], default: undefined },
   popups: { type: [popupSchema], default: undefined },
+  // Hifz revision heard in this class (D2): surah + the ladder's grade.
+  hifzRevision: {
+    type: [{ _id: false, n: { type: Number, min: 1, max: 114 }, grade: { type: String, enum: ['weak', 'pass', 'strong'] } }],
+    default: undefined,
+  },
 }, { timestamps: true })
 
 lessonEntrySchema.index({ studentId: 1, date: -1 })

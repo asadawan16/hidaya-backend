@@ -1,5 +1,6 @@
 import mongoose from 'mongoose'
 import { refreshRisk } from './studentRisk.js'
+import { hearRevision, revisionView } from './hifzRevision.js'
 import LessonEntry, { LESSON_QUALITY } from '../models/LessonEntry.js'
 import StudentLessonState from '../models/StudentLessonState.js'
 import ReviseItem from '../models/ReviseItem.js'
@@ -138,6 +139,12 @@ export async function prepareLesson(lesson = {}, { userId } = {}) {
   }
 
   const fields = { items }
+  if (Array.isArray(lesson.hifzRevision)) {
+    const seen = new Set()
+    fields.hifzRevision = lesson.hifzRevision.slice(0, 40)
+      .map(h => ({ n: int(h?.n), grade: h?.grade }))
+      .filter(h => h.n >= 1 && h.n <= 114 && ['weak', 'pass', 'strong'].includes(h.grade) && !seen.has(h.n) && seen.add(h.n))
+  }
   if (structured || lesson.schemaVersion === 2) {
     fields.schemaVersion = 2
     fields.wordsRead = wordsRead
@@ -183,6 +190,8 @@ const overlaps = (x, y) => {
  * the class twice).
  */
 export async function afterLessonSaved(entry, { isNew = true, userId } = {}) {
+  // Hifz revision (D2) moves for every lesson, structured or classic.
+  await hearRevision(entry)
   if (entry.schemaVersion !== 2) return entry
   const studentId = entry.studentId
 
@@ -281,6 +290,7 @@ export async function nextLesson(studentId) {
     ReviseItem.find({ studentId, status: 'open' }).sort({ createdAt: -1 }).limit(8).lean(),
   ])
   if (!student) throw new LessonError('Student not found', 404)
+  const hifz = await revisionView(studentId)
   const classNumber = (state?.classCount || 0) + 1
   const last = state?.lastShown || {}
   const weak = Boolean(state?.revisionMode) || (student.performanceTags || []).includes('weak')
@@ -323,6 +333,9 @@ export async function nextLesson(studentId) {
     checklist: state?.checklist || [],
     popups,
     revise: revise.map(r => ({ id: String(r._id), source: r.source, ref: r.ref, label: refLabel(r.ref), marks: r.marks?.length || 0, since: r.createdAt })),
+    // Hifz surahs due on the revision ladder today (D2); empty for non-Hifz students.
+    hifzRevision: hifz.due.slice(0, 10),
+    hifzUpcoming: hifz.upcoming.slice(0, 3),
     mushaf: settings.mushaf,
   }
 }

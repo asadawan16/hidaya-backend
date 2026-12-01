@@ -5,6 +5,9 @@ import ClassSession from '../models/ClassSession.js'
 import LessonSettings from '../models/LessonSettings.js'
 import { previewAutoMissed } from '../services/autoMissed.js'
 import { studentSummary, parseRange, quranForecast } from '../services/lessonSummary.js'
+import { revisionView, setOverride, addManual, addFromApproval } from '../services/hifzRevision.js'
+import RevisionItem from '../models/RevisionItem.js'
+import { OVERRIDES } from '../utils/hifzLadder.js'
 import { prepareLesson, afterLessonSaved, nextLesson, updateLessonState, refLabel, LessonError } from '../services/lessonFlow.js'
 import { currentShiftDate } from './portalScheduleController.js'
 import PermanentLesson from '../models/PermanentLesson.js'
@@ -277,6 +280,8 @@ export async function approvePermanentLesson(req, res) {
     lesson.approvedAt = new Date()
     lesson.notes = req.body.notes || lesson.notes
     await lesson.save()
+    // A Hifz surah approved → it joins the student's revision ladder (D2).
+    await addFromApproval(lesson)
 
     if (lesson.submittedBy && lesson.submittedBy.toString() !== req.userId.toString()) {
       await createNotification({
@@ -453,6 +458,54 @@ export async function getLessonForecast(req, res) {
     console.error('Lesson forecast error:', err)
     res.status(500).json({ error: 'Server error' })
   }
+}
+
+// ── Hifz revision ladder (D2) ──
+const okId = (v) => /^[a-f0-9]{24}$/i.test(String(v || ''))
+
+// GET /revision/:studentId — due (latest first) and upcoming surahs. A student reads their own.
+export async function getRevision(req, res) {
+  try {
+    const { studentId } = req.params
+    if (rejectForeignStudent(req, res, studentId)) return
+    if (!okId(studentId) || !(await Student.exists({ _id: studentId }))) return res.status(404).json({ error: 'Student not found' })
+    res.json(await revisionView(studentId))
+  } catch (err) { lessonFail(res, err, 'Hifz revision') }
+}
+
+// POST /revision/:studentId { n } — add a memorised surah by hand.
+export async function addRevision(req, res) {
+  try {
+    const { studentId } = req.params
+    const n = Math.round(Number(req.body?.n))
+    if (!okId(studentId) || !(await Student.exists({ _id: studentId }))) return res.status(404).json({ error: 'Student not found' })
+    if (!(n >= 1 && n <= 114)) return res.status(400).json({ error: 'Pick a surah' })
+    await addManual(studentId, n)
+    res.status(201).json(await revisionView(studentId))
+  } catch (err) { lessonFail(res, err, 'Add Hifz revision') }
+}
+
+// PATCH /revision/:studentId/:itemId { override: today|tomorrow|daily|ladder }
+export async function overrideRevision(req, res) {
+  try {
+    const { studentId, itemId } = req.params
+    if (!okId(studentId) || !okId(itemId)) return res.status(404).json({ error: 'Not found' })
+    if (!OVERRIDES.includes(req.body?.override)) return res.status(400).json({ error: 'Choose today, tomorrow, daily or ladder' })
+    const item = await setOverride(studentId, itemId, req.body.override, req.user._id)
+    if (!item) return res.status(404).json({ error: 'Not found' })
+    res.json(await revisionView(studentId))
+  } catch (err) { lessonFail(res, err, 'Hifz revision override') }
+}
+
+// DELETE /revision/:studentId/:itemId — take a surah off the ladder.
+export async function removeRevision(req, res) {
+  try {
+    const { studentId, itemId } = req.params
+    if (!okId(studentId) || !okId(itemId)) return res.status(404).json({ error: 'Not found' })
+    const r = await RevisionItem.deleteOne({ _id: itemId, studentId })
+    if (!r.deletedCount) return res.status(404).json({ error: 'Not found' })
+    res.json(await revisionView(studentId))
+  } catch (err) { lessonFail(res, err, 'Remove Hifz revision') }
 }
 
 export async function getStudentCurriculumView(req, res) {

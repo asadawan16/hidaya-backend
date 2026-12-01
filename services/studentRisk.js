@@ -11,6 +11,7 @@ import TutorProfile from '../models/TutorProfile.js'
 import { createNotification } from '../controllers/portalNotificationController.js'
 import { computeRisk, ATTENTION_THRESHOLD } from '../utils/lessonRisk.js'
 import { isStudentFault } from '../utils/sessionMissed.js'
+import { revisionDebtDays } from './hifzRevision.js'
 
 /**
  * Needs attention (Phase 2, A6) — the DB side of utils/lessonRisk.js. The
@@ -76,7 +77,7 @@ export async function riskInputs(studentId) {
       .reverse()
       .map(s => ({ missed: s.status === 'missed' })),
     openRevise,
-    revisionDebtDays: 0, // D2 (Hifz revision ladder) fills this in
+    revisionDebtDays: await revisionDebtDays(studentId),
   }
 }
 
