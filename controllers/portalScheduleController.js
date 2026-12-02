@@ -14,6 +14,7 @@ import ClassCall from '../models/ClassCall.js'
 import { prepareLesson, afterLessonSaved, LessonError } from '../services/lessonFlow.js'
 import { refreshRisk } from '../services/studentRisk.js'
 import { markMissed, refreshMissedStreak, CLEAR_MISSED, MISSED_REASONS, isStudentFault } from '../utils/sessionMissed.js'
+import { flagNewSessions } from '../services/testDay.js'
 
 // Reasons a person can give on Mark missed; `not_started` is the job's.
 const MANUAL_MISSED_REASONS = ['student_absent', 'tutor_absent', 'student_leave']
@@ -198,7 +199,11 @@ export async function generateSessionsForDay(dateStr) {
       dstShifted: !!slot.dstShifted,
     })
   }
-  if (toCreate.length > 0) await ClassSession.insertMany(toCreate)
+  if (toCreate.length > 0) {
+    await ClassSession.insertMany(toCreate)
+    // A published monthly test day marks its classes (the tutor never changes).
+    try { await flagNewSessions(dateStr) } catch (err) { console.error('[auto-sessions] test day flag:', err.message) }
+  }
   return toCreate.length
 }
 

@@ -237,8 +237,11 @@ try {
     r = await call(admin, 'PUT', '/lessons/settings', { popups: [{ key: 'kalima', every: 3 }, { key: 'nope', every: 1 }], testDay: { holidays: ['2026-12-25', 'bad', '2026-12-25'] } })
     ok(r.status === 200 && r.data.popups.find(p => p.key === 'kalima').every === 3 && r.data.testDay.holidays.join() === '2026-12-25', 'admin changes a rule and adds a holiday (junk ignored)', r.data?.testDay)
 
-    const today = await ClassSession.create({ studentId: student._id, tutorId: tutor._id, date: new Date(`${currentShiftDate()}T00:00:00Z`), scheduledStart: '21:00', scheduledEnd: '21:30', status: 'started' })
-    await ClassSession.create({ studentId: other._id, tutorId: tutor._id, date: new Date(`${currentShiftDate()}T00:00:00Z`), scheduledStart: '21:00', scheduledEnd: '21:30', status: 'started' })
+    // A class that began 10 minutes ago (PKT): a class that hasn't started yet can't be completed.
+    const began = new Date(Date.now() + 5 * 3600_000 - 10 * 60_000)
+    const at = { date: new Date(`${began.toISOString().slice(0, 10)}T00:00:00Z`), scheduledStart: began.toISOString().slice(11, 16), scheduledEnd: new Date(began.getTime() + 30 * 60_000).toISOString().slice(11, 16) }
+    const today = await ClassSession.create({ studentId: student._id, tutorId: tutor._id, ...at, status: 'started' })
+    await ClassSession.create({ studentId: other._id, tutorId: tutor._id, ...at, status: 'started' })
     await call(tUser, 'POST', `/schedule/sessions/${today._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(2, 13, 14, { quality: 'good', mistakes: [{ verseKey: '2:13', position: 2, kind: 'letter' }] })] } })
     r = await call(sUser, 'GET', '/lessons/today')
     ok(r.status === 200 && r.data.classes.length === 1 && r.data.classes[0].lesson.items[0].mistakes.length === 1, 'the student sees today\'s class and its marks — only their own', r.data?.classes?.length)

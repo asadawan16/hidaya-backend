@@ -21,7 +21,7 @@ const intervalSchema = new mongoose.Schema({
 
 const participantSchema = new mongoose.Schema({
   identity: { type: String, required: true },
-  kind: { type: String, enum: ['tutor', 'student', 'observer', 'other'], required: true },
+  kind: { type: String, enum: ['tutor', 'student', 'observer', 'tester', 'other'], required: true },
   name: { type: String, default: '' },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   // How they came in: the portal (logged in) or a /my-class link.

@@ -183,7 +183,9 @@ async function loadSession(sessionId) {
 
 /**
  * Everything a browser needs to enter the room. `who`:
- *   { kind: 'tutor'|'student'|'observer', user?, via: 'portal'|'link', visible? }
+ *   { kind: 'tutor'|'student'|'observer'|'tester', user?, via: 'portal'|'link', visible? }
+ * A tester is a monthly test day's test tutor: in the room like the tutor
+ * (same opening time, seen and heard), but never admits, removes or ends.
  */
 export async function joinSession(sessionId, who) {
   const state = await loadState()
@@ -228,6 +230,9 @@ export async function joinSession(sessionId, who) {
     name = firstName(student.name) || student.name
     const mode = state.settings.lobby
     lobby = mode === 'everyone' || (mode === 'links' && who.via === 'link')
+  } else if (who.kind === 'tester') {
+    identity = `${IDENTITY_PREFIX.tester}${who.user._id}`
+    name = who.user.displayName || 'Test teacher'
   } else {
     identity = `${IDENTITY_PREFIX.observer}${who.user._id}`
     name = who.user.displayName || 'Observer'
@@ -302,6 +307,7 @@ export async function joinSession(sessionId, who) {
     video: preset,
     features: clientFeatures(call.features, state.settings),
     fallbackUrl: kind === 'observer' ? '' : fallbackUrlOf(session),
+    testDay: kind === 'tester' ? true : undefined,
     // A listener's browser signs them out after this long without a touch.
     monitor: kind === 'observer' ? { idleMinutes: state.settings.monitor?.idleMinutes ?? 5 } : undefined,
     // The tutor logs the lesson from the classroom's after-class screen with the
@@ -746,6 +752,8 @@ export function pingMonitors(call) {
 // ── AI worker ingest ───────────────────────────────────────────────────────
 
 /** One batch from the classroom-ai worker. Every event is re-checked against the call's features. */
+const testerPresent = (call) => (call.participants || []).some(p => p.kind === 'tester' && p.intervals?.some(i => !i.leftAt))
+
 export async function ingestAiEvents(roomName, events = []) {
   return withRoomLock(roomName, () => ingestLocked(roomName, events))
 }
@@ -775,6 +783,9 @@ async function ingestLocked(roomName, events) {
       talk.overlapSec += clampSec(e.overlapSec)
       talk.longestSilenceSec = Math.max(talk.longestSilenceSec, clampSec(e.longestSilenceSec, 7200))
     } else if (e.type === 'alert' && ['crying', 'teacher_silent'].includes(e.kind)) {
+      // On test day the test tutor does the talking: the class tutor being
+      // quiet then is expected, not an alert.
+      if (e.kind === 'teacher_silent' && testerPresent(call)) continue
       await raiseAlert(call, { kind: e.kind, at, identity: String(e.identity || ''), score: Number(e.score) || undefined, durationSec: Number(e.durationSec) || undefined })
       if (e.kind === 'teacher_silent') await maybeNudgeTutor(call)
     } else if (e.type === 'alert_resolved' && ['crying', 'teacher_silent'].includes(e.kind)) {

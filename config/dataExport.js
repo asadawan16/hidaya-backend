@@ -31,6 +31,7 @@ import LessonSettings from '../models/LessonSettings.js'
 import LearningWord from '../models/LearningWord.js'
 import RevisionItem from '../models/RevisionItem.js'
 import TutorApplication from '../models/TutorApplication.js'
+import TestDayPlan from '../models/TestDayPlan.js'
 import LearningTest from '../models/LearningTest.js'
 import LearningAttempt from '../models/LearningAttempt.js'
 import PermanentLesson from '../models/PermanentLesson.js'
@@ -114,6 +115,7 @@ export const EXPORT_COLLECTIONS = [
   { folder: 'academic', file: 'permanent-lessons', label: 'Permanent lessons', model: PermanentLesson },
   { folder: 'academic', file: 'assessments', label: 'Assessments', model: Assessment },
   { folder: 'academic', file: 'assessment-templates', label: 'Assessment templates', model: AssessmentTemplate },
+  { folder: 'academic', file: 'test-day-plans', label: 'Monthly test days', model: TestDayPlan },
 
   { folder: 'hr', file: 'attendance', label: 'Attendance (tutors & staff)', model: TutorAttendance },
   { folder: 'hr', file: 'leave-requests', label: 'Leave requests', model: LeaveRequest },

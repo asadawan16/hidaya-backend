@@ -35,6 +35,7 @@ import portalLessonRoutes from './routes/portalLessonRoutes.js'
 import portalLearningRoutes from './routes/portalLearningRoutes.js'
 import publicLearningRoutes from './routes/publicLearningRoutes.js'
 import portalHiringRoutes from './routes/portalHiringRoutes.js'
+import portalTestDayRoutes from './routes/portalTestDayRoutes.js'
 import publicCareersRoutes from './routes/publicCareersRoutes.js'
 import { runHiringReminders } from './controllers/portalHiringController.js'
 import portalChatRoutes from './routes/portalChatRoutes.js'
@@ -224,6 +225,7 @@ app.use('/api/portal/attendance', portalAttendanceRoutes)
 app.use('/api/portal/lessons', portalLessonRoutes)
 app.use('/api/portal/learning', portalLearningRoutes)
 app.use('/api/portal/hiring', portalHiringRoutes)
+app.use('/api/portal/test-day', portalTestDayRoutes)
 app.use('/api/portal/chat', portalChatRoutes)
 app.use('/api/portal/notifications', portalNotificationRoutes)
 app.use('/api/portal/assessments', portalAssessmentRoutes)

@@ -13,6 +13,7 @@ import {
   generateSummary, finishCall, pingMonitors, msPresent, minutesPresent, usersWithPermission,
 } from '../services/classroom.js'
 import * as livekit from '../services/livekit.js'
+import { isTesterFor } from '../services/testDay.js'
 import { currentShiftDate } from './portalScheduleController.js'
 import { logActivity } from '../utils/activityLogger.js'
 
@@ -115,7 +116,7 @@ export async function getMine(req, res) {
 export async function join(req, res) {
   try {
     const state = await requireOn(res); if (!state) return
-    const session = await ClassSession.findById(req.params.id).select('tutorId studentId').lean()
+    const session = await ClassSession.findById(req.params.id).select('tutorId studentId date scheduledStart').lean()
     if (!session) return res.status(404).json({ error: 'Class not found', code: 'not_found' })
 
     let who
@@ -124,6 +125,9 @@ export async function join(req, res) {
       who = { kind: 'student', user: req.user, via: 'portal' }
     } else if (req.user.linkedTutorId && String(session.tutorId) === String(req.user.linkedTutorId) && req.body?.mode !== 'listen') {
       who = { kind: 'tutor', user: req.user, via: 'portal' }
+    } else if (req.body?.mode !== 'listen' && req.user.linkedTutorId && await isTesterFor(session, req.user.linkedTutorId)) {
+      // The monthly test day's test tutor (D3): joins this class visibly to take the test.
+      who = { kind: 'tester', user: req.user, via: 'portal' }
     } else if (canListen(req) && state.features.monitor) {
       // No waiting room and no say from the tutor: a hidden listener is never
       // shown to the tutor or the student (LiveKit hides them from the room).

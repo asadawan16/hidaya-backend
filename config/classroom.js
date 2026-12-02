@@ -143,13 +143,16 @@ export const CRY_SENSITIVITY = {
 }
 
 // LiveKit identities carry the role, so attendance and the AI never guess.
-export const IDENTITY_PREFIX = { tutor: 'tutor:', student: 'student:', observer: 'obs:', ai: 'ai:' }
+// `tester:` = the monthly test day's test tutor (D3): joins the student's class
+// visibly, seen and heard by everyone, but runs nothing in the room.
+export const IDENTITY_PREFIX = { tutor: 'tutor:', student: 'student:', observer: 'obs:', tester: 'tester:', ai: 'ai:' }
 
 export function kindOfIdentity(identity) {
   const s = String(identity || '')
   if (s.startsWith(IDENTITY_PREFIX.tutor)) return 'tutor'
   if (s.startsWith(IDENTITY_PREFIX.student)) return 'student'
   if (s.startsWith(IDENTITY_PREFIX.observer)) return 'observer'
+  if (s.startsWith(IDENTITY_PREFIX.tester)) return 'tester'
   if (s.startsWith(IDENTITY_PREFIX.ai)) return 'ai'
   return 'other'
 }
