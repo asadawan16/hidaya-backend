@@ -88,6 +88,9 @@ export function fallbackBody(data, lang = 'en') {
     if (good) strengths.push(`${good === 1 ? 'ایک سبق' : `${good} اسباق`} اچھے طریقے سے پڑھے۔`)
     if (data.attendanceRate >= 90) strengths.push('اس مہینے حاضری باقاعدہ رہی۔')
     if (bestTest?.score >= 80) strengths.push(`ماہانہ ٹیسٹ میں ${bestTest.score} فیصد نمبر آئے۔`)
+    // A family always reads something that went well, even in a hard month.
+    if (!strengths.length && data.words?.new) strengths.push(`اس مہینے ${data.words.new} نئے الفاظ پڑھے۔`)
+    if (!strengths.length && c.held) strengths.push(`${c.held === 1 ? 'ایک کلاس' : `${c.held} کلاسوں`} میں محنت سے پڑھا۔`)
     const improve = []
     if ((c.missed || 0) >= 2) improve.push(`${c.missed} کلاسیں رہ گئیں — باقاعدہ حاضری سے بہتر ترقی ہوتی ہے۔`)
     if (weak) improve.push(`${weak === 1 ? 'ایک سبق' : `${weak} اسباق`} پر مزید مشق کی ضرورت ہے۔`)
@@ -103,6 +106,9 @@ export function fallbackBody(data, lang = 'en') {
   if (good) strengths.push(`${good} lesson${good === 1 ? ' was' : 's were'} read well (Good or better).`)
   if (data.attendanceRate >= 90) strengths.push('Regular attendance this month.')
   if (bestTest?.score >= 80) strengths.push(`Scored ${bestTest.score}% in the ${bestTest.name}.`)
+  // A family always reads something that went well, even in a hard month.
+  if (!strengths.length && data.words?.new) strengths.push(`Read ${data.words.new} new words this month${data.latest ? `, reaching ${data.latest}` : ''}.`)
+  if (!strengths.length && c.held) strengths.push(`Worked through ${c.held} class${c.held === 1 ? '' : 'es'} this month.`)
   const improve = []
   if ((c.missed || 0) >= 2) improve.push(`${c.missed} classes were missed — coming regularly keeps progress steady.`)
   if (weak) improve.push(`${weak} lesson${weak === 1 ? ' needs' : 's need'} more practice.`)

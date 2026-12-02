@@ -111,6 +111,9 @@ try {
   ok(/Ahmed attended 10 of 12 classes in October 2026 \(83% attendance\)/.test(en.summary) && en.strengths.some(s => /82%/.test(s)) && en.improve.some(s => /2 classes were missed/.test(s)), 'English: classes, attendance, the exam and what to work on', en)
   const ur = fallbackBody(sample, 'ur')
   ok(/اکتوبر 2026/.test(ur.summary) && /12 میں سے 10/.test(ur.summary) && ur.improve.some(s => s.startsWith('ایک سبق')), 'Urdu: month name in Urdu, one lesson is ایک سبق', ur)
+  const hard = { ...sample, attendanceRate: 60, quality: { not_good: 2 }, tests: [] }
+  const hardEn = fallbackBody(hard), hardUr = fallbackBody(hard, 'ur')
+  ok(hardEn.strengths.length === 1 && /Read 90 new words/.test(hardEn.strengths[0]) && hardUr.strengths.length === 1, 'a hard month still has one thing that went well (from the real numbers)', hardEn.strengths)
   ok(monthRange(2028, 2).to === '2028-02-29' && monthRange(2026, 10).from === '2026-10-01', 'month ranges (leap February)')
   ok(checkAiBody(AI.good, sample, 'en') && !checkAiBody({ ...AI.good, summary: 'Ahmed came to 27 classes and read 900 new words this month.' }, sample, 'en'), 'an AI answer with numbers the data hasn\'t got is refused')
   ok(!checkAiBody(AI.good, sample, 'ur') && checkAiBody(AI.urdu, sample, 'ur'), 'an Urdu report must be in Urdu script')

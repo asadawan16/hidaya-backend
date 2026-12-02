@@ -223,6 +223,14 @@ try {
   ok(r.data.tests.length === 0, 'and no open tests (all used, expired or closed)')
   r = await call(stUser, 'GET', '/portal/learning/tests')
   ok(r.status === 403, 'students cannot list test links')
+
+  console.log('\nNo lesson picked = every lesson')
+  r = await call(stUser, 'GET', '/portal/learning/practice?count=6')
+  ok(r.status === 200 && r.data.words.length === 6 && new Set(r.data.words.map(w => w.qaidaLesson)).size > 1, 'no lesson picked = words from every lesson (not lesson 1)')
+  r = await call(stUser, 'GET', '/portal/learning/practice?lessons=&count=4')
+  ok(r.status === 200 && r.data.words.length === 4, 'an empty lessons= is all lessons too')
+  r = await call(admin, 'POST', '/portal/learning/tests', { studentId: s1._id, lessons: [], count: 4 })
+  ok(r.status === 201 && r.data.words === 4, 'a test with no lesson picked draws from every lesson', JSON.stringify(r.data).slice(0, 160))
 } catch (err) {
   fail++
   console.error('Smoke crashed:', err)

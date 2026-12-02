@@ -137,7 +137,9 @@ async function pickWords({ lessons = [], count = 10 }) {
   if (lessons.length) match.qaidaLesson = { $in: lessons }
   return LearningWord.aggregate([{ $match: match }, { $sample: { size: count } }])
 }
-const lessonList = (v) => [...new Set(String(Array.isArray(v) ? v.join(',') : v || '').split(',').map(x => clampInt(x, 1, 30, null)).filter(Boolean))].slice(0, 20)
+// '' or junk is no lesson at all (Number('') is 0, which clampInt would turn into lesson 1).
+const lessonList = (v) => [...new Set(String(Array.isArray(v) ? v.join(',') : v || '').split(',')
+  .map(x => x.trim()).filter(x => /^\d+$/.test(x)).map(x => clampInt(x, 1, 30, null)).filter(Boolean))].slice(0, 20)
 
 // ── Scoring ────────────────────────────────────────────────────────────────
 
