@@ -34,13 +34,18 @@
 // Overridable for a proxy or a local stand-in (end-to-end tests)
 const GROQ_BASE = process.env.COACH_GROQ_BASE_URL || 'https://api.groq.com/openai/v1'
 const GEMINI_BASE = process.env.COACH_GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai'
+// OpenAI (paid, optional): set OPENAI_API_KEY and the written features — parent
+// reports and class summaries (purpose 'report') — try it before the free keys.
+// English Coach never uses it.
+const OPENAI_BASE = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1'
+const BASE = { groq: GROQ_BASE, gemini: GEMINI_BASE, openai: OPENAI_BASE }
 
 const STT_TIMEOUT_MS = 45_000
 // A healthy reply takes 1–2 s (character) or ~5 s (examiner); an overloaded
 // model can hang far longer, and the next one in the list is the better bet.
 // `judge` (Urdu mode's line check) runs while the tester waits, like the character.
-const CALL_TIMEOUT_MS = { actor: 12_000, judge: 12_000, examiner: 25_000 }
-const BUDGET_MS = { actor: 30_000, judge: 20_000, examiner: 120_000 }
+const CALL_TIMEOUT_MS = { actor: 12_000, judge: 12_000, examiner: 25_000, report: 40_000 }
+const BUDGET_MS = { actor: 30_000, judge: 20_000, examiner: 120_000, report: 150_000 }
 const GONE_FOR_MS = 6 * 60 * 60_000
 
 // Biases Whisper towards keeping hesitations, so fillers can be counted.
@@ -58,13 +63,15 @@ export function coachModels() {
     groqChat: list(process.env.COACH_GROQ_MODEL, ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']),
     geminiActor: list(process.env.COACH_GEMINI_ACTOR_MODEL, ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']),
     geminiExaminer: list(process.env.COACH_GEMINI_EXAMINER_MODEL, ['gemini-3.6-flash', 'gemini-3.8-flash']),
+    openai: list(process.env.OPENAI_MODEL, ['gpt-4.1-mini', 'gpt-4o-mini']),
   }
 }
 
 /** Every key for a provider, in order: GROQ_API_KEYS (comma list) then GROQ_API_KEY. */
 export function keysFor(p) {
-  const many = p === 'groq' ? process.env.GROQ_API_KEYS : process.env.GEMINI_API_KEYS
-  const one = p === 'groq' ? process.env.GROQ_API_KEY : process.env.GEMINI_API_KEY
+  const env = { groq: 'GROQ', gemini: 'GEMINI', openai: 'OPENAI' }[p]
+  const many = process.env[`${env}_API_KEYS`]
+  const one = process.env[`${env}_API_KEY`]
   return [...new Set([...String(many || '').split(','), String(one || '')].map(k => k.trim()).filter(Boolean))]
 }
 const hasKey = (p) => keysFor(p).length > 0
@@ -90,6 +97,7 @@ export class CoachAiError extends Error {
 const health = {
   groq: { lastError: '', lastErrorAt: null, lastOkAt: null },
   gemini: { lastError: '', lastErrorAt: null, lastOkAt: null },
+  openai: { lastError: '', lastErrorAt: null, lastOkAt: null },
 }
 const rests = new Map()   // 'provider/model#ki' | 'provider#ki' | 'provider#ki/stt' → until (ms)
 const retired = new Map() // 'provider/model' → until (ms)
@@ -244,6 +252,9 @@ export async function transcribe(buffer, mimeType) {
 function chainFor(purpose) {
   const m = coachModels()
   const expand = (provider, names) => names.flatMap(model => keysFor(provider).map((key, ki) => ({ provider, model, key, ki })))
+  // 'report': written for families and staff (parent reports, class summaries) —
+  // the paid OpenAI key first when there is one, then the examiner's free chain.
+  if (purpose === 'report') return [...expand('openai', m.openai), ...chainFor('examiner')]
   return purpose === 'examiner'
     ? [...expand('gemini', m.geminiExaminer), ...expand('groq', m.groqChat)]
     : [...expand('groq', m.groqChat), ...expand('gemini', m.geminiActor)]
@@ -251,7 +262,13 @@ function chainFor(purpose) {
 
 function requestBody({ provider, model }, { purpose, messages, temperature, maxTokens, jsonSchema }, withFormat = true) {
   const body = { model, messages, temperature, max_tokens: maxTokens }
-  const examiner = purpose === 'examiner'
+  const examiner = purpose === 'examiner' || purpose === 'report'
+  if (provider === 'openai') {
+    delete body.max_tokens
+    body.max_completion_tokens = maxTokens
+    // Reasoning models (o-series, gpt-5…) take only the default temperature.
+    if (/^(o\d|gpt-5)/i.test(model)) { delete body.temperature; body.reasoning_effort = 'low'; body.max_completion_tokens = maxTokens + 1500 }
+  }
   if (provider === 'groq' && /gpt-oss/i.test(model)) {
     // A reasoning model: keep the thinking short, and leave room for it in the budget
     body.reasoning_effort = 'low'
@@ -262,8 +279,8 @@ function requestBody({ provider, model }, { purpose, messages, temperature, maxT
     else if (/gemini-(3|flash|pro)/.test(model)) body.reasoning_effort = examiner ? 'low' : 'minimal'
   }
   if (jsonSchema && withFormat) {
-    body.response_format = provider === 'gemini'
-      ? { type: 'json_schema', json_schema: { name: 'scorecard', schema: jsonSchema } }
+    body.response_format = provider === 'gemini' || provider === 'openai'
+      ? { type: 'json_schema', json_schema: { name: 'scorecard', schema: jsonSchema, ...(provider === 'openai' ? { strict: false } : {}) } }
       : { type: 'json_object' }
   }
   return body
@@ -273,7 +290,7 @@ async function callOnce(target, opts, withFormat, timeoutMs) {
   const { provider } = target
   let res
   try {
-    res = await fetch(`${provider === 'groq' ? GROQ_BASE : GEMINI_BASE}/chat/completions`, {
+    res = await fetch(`${BASE[provider]}/chat/completions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${target.key}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(requestBody(target, opts, withFormat)),
@@ -326,7 +343,7 @@ export async function chat(opts) {
     } catch (err) {
       lastErr = err
       // Gemini refusing the schema itself: same call without a response format
-      if (err.code === 'bad_response' && o.jsonSchema && target.provider === 'gemini') {
+      if (err.code === 'bad_response' && o.jsonSchema && target.provider !== 'groq') {
         try { return await callOnce(target, o, false, timeout) } catch (e2) { lastErr = e2 }
       }
       if (lastErr.code === 'rate_limited') soonest = Math.min(soonest, lastErr.retryAfterSec || 60)
@@ -346,7 +363,7 @@ export async function chat(opts) {
 /** Which steps can run right now — for the Settings tab and the tester's start screen. */
 export function coachAiStatus() {
   const m = coachModels()
-  const all = [...chainFor('actor'), ...chainFor('examiner')]
+  const all = [...chainFor('actor'), ...chainFor('report')]
   const firstUsable = (provider, names) => names.find(model => !isGone({ provider, model })) || names[0]
   const view = (p) => {
     const keys = keysFor(p)
@@ -365,7 +382,7 @@ export function coachAiStatus() {
   return {
     ready: hasKey('groq'), // Whisper needs Groq; with Groq alone every step still runs
     examinerIndependent: hasKey('gemini'), // the examiner is a different company's model only when Gemini is set
-    providers: { groq: view('groq'), gemini: view('gemini') },
+    providers: { groq: view('groq'), gemini: view('gemini'), openai: view('openai') },
     models: {
       stt: m.stt,
       groqChat: firstUsable('groq', m.groqChat),

@@ -25,6 +25,7 @@ import mongoose from 'mongoose'
 
 delete process.env.GROQ_API_KEY; delete process.env.GROQ_API_KEYS
 delete process.env.GEMINI_API_KEY; delete process.env.GEMINI_API_KEYS
+delete process.env.OPENAI_API_KEY; delete process.env.OPENAI_API_KEYS; delete process.env.OPENAI_BASE_URL
 
 const { default: User } = await import('../models/User.js')
 const { default: Role } = await import('../models/Role.js')
@@ -52,6 +53,7 @@ const realFetch = globalThis.fetch
 let aiMode = 'good'
 let lastAnswer = null
 const aiCalls = []
+let lastBody = null
 const json = (status, data) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
 const completion = (text) => json(200, { choices: [{ message: { content: text }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 50 } })
 const AI = {
@@ -61,9 +63,10 @@ const AI = {
 }
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input)
-  const provider = url.includes('groq.com') ? 'groq' : url.includes('googleapis.com') ? 'gemini' : null
+  const provider = url.includes('groq.com') ? 'groq' : url.includes('googleapis.com') ? 'gemini' : url.includes('api.openai.com') ? 'openai' : null
   if (!provider) return realFetch(input, init)
   aiCalls.push(provider)
+  lastBody = JSON.parse(init.body)
   const mode = aiMode === 'english_for_urdu' ? 'good' : aiMode
   // Answer from the facts in the prompt, like a real model would.
   const facts = JSON.parse((JSON.parse(init.body).messages[1].content.match(/<facts>\s*([\s\S]*?)\s*<\/facts>/) || [])[1] || '{}')
@@ -184,6 +187,17 @@ try {
   await drainPending()
   let doc = await ParentReport.findById(rep1._id).lean()
   ok(doc.ai.status === 'ready' && doc.body.summary === 'Ahmed attended 10 classes this month and read with care. The teacher is pleased with the effort.' && doc.body.homeTips.length === 2 && ['groq', 'gemini'].includes(doc.ai.provider), 'a good AI answer becomes the report', doc.ai)
+  // With the client's paid OpenAI key, reports are written by it first.
+  process.env.OPENAI_API_KEY = 'sk_test'
+  resetCoachAiHealth()
+  aiCalls.length = 0
+  await call(admin, 'POST', `/${rep1._id}/redraft`, {})
+  await drainPending()
+  doc = await ParentReport.findById(rep1._id).lean()
+  ok(doc.ai.status === 'ready' && doc.ai.provider === 'openai' && aiCalls[0] === 'openai' && lastBody.max_completion_tokens > 0 && lastBody.response_format?.type === 'json_schema' && !lastBody.max_tokens, 'OPENAI_API_KEY set: OpenAI writes the report first', { ai: doc.ai, calls: aiCalls })
+  delete process.env.OPENAI_API_KEY
+  resetCoachAiHealth()
+
   aiMode = 'invent'
   aiCalls.length = 0
   await call(admin, 'POST', `/${rep2._id}/redraft`, {})

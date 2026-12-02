@@ -184,9 +184,9 @@ function promptFor(data, lang) {
 /** Ask the AI for the words; null when unavailable or unusable. */
 export async function aiBody(data, lang) {
   let lastError = ''
-  for (const skip of [[], ['groq'], ['gemini']]) {
+  for (const skip of [[], ['openai'], ['openai', 'groq'], ['openai', 'gemini']]) {
     try {
-      const reply = await aiChat({ purpose: 'examiner', messages: promptFor(data, lang), temperature: 0.4, maxTokens: 900, jsonSchema: REPORT_SCHEMA, skip })
+      const reply = await aiChat({ purpose: 'report', messages: promptFor(data, lang), temperature: 0.4, maxTokens: 900, jsonSchema: REPORT_SCHEMA, skip })
       const body = checkAiBody(parseJson(reply?.text ?? reply), data, lang)
       if (body) return { body, provider: reply?.provider || '' }
       lastError = 'The AI answer was not usable'
