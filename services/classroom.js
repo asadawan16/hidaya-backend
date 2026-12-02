@@ -466,6 +466,35 @@ export async function whisper(caller, on) {
   return { ok: true, on: Boolean(on), tutor: tutorIdentity }
 }
 
+// A listener points out a word the student read wrong. It goes to the tutor
+// (who decides whether to mark it) and is kept on the call for the QC tab.
+const POINTS_MAX = 300
+const int = (v, min, max) => { const n = Number(v); return Number.isInteger(n) && n >= min && n <= max ? n : null }
+export async function pointOut(caller, body = {}) {
+  if (caller.kind !== 'observer' || !caller.meta?.monitor) throw new ClassroomError('forbidden', 'Only someone listening in can point out a mistake', 403)
+  const call = caller.call
+  if (call.status === 'ended') throw new ClassroomError('closed', 'This class is not live', 410)
+  const point = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, userId: caller.meta?.userId, identity: caller.identity, at: new Date() }
+  if (/^\d{1,3}:\d{1,3}$/.test(String(body.verseKey || '')) && int(body.position, 1, 400)) {
+    Object.assign(point, { verseKey: String(body.verseKey), position: int(body.position, 1, 400) })
+  } else if (int(body.qaidaLesson, 1, 40) && int(body.line, 1, 40) && int(body.cell, 0, 40) != null) {
+    Object.assign(point, { qaidaLesson: int(body.qaidaLesson, 1, 40), qaidaPage: int(body.qaidaPage, 1, 40) || 1, line: int(body.line, 1, 40), cell: int(body.cell, 0, 40) })
+  } else {
+    throw new ClassroomError('bad_point', 'Tap a word in the lesson', 400)
+  }
+  point.word = String(body.word || '').slice(0, 40)
+  const res = await ClassCall.updateOne(
+    { _id: call._id, [`points.${POINTS_MAX - 1}`]: { $exists: false } },
+    { $push: { points: point } },
+  )
+  if (!res.modifiedCount) throw new ClassroomError('too_many', 'That is enough for one class', 429)
+  const p = call.participants.find(x => x.identity === caller.identity)
+  const tutorIdentity = `${IDENTITY_PREFIX.tutor}${call.tutorId}`
+  const { userId: _u, ...relay } = point
+  await livekit.sendRoomData(call.roomName, { type: 'point', ...relay, name: p?.name || 'Supervisor' }, { topic: 'lesson', to: [tutorIdentity] })
+  return { ok: true, id: point.id }
+}
+
 const CHAT_MAX = 500
 export async function postChat(caller, text) {
   // A silent listener posting would give them away: they may read, not write.
@@ -858,7 +887,7 @@ export async function generateSummary(callId) {
   ]
   let summary
   try {
-    const reply = await aiChat({ purpose: 'examiner', messages, temperature: 0.3, maxTokens: 700, jsonSchema: SUMMARY_SCHEMA })
+    const reply = await aiChat({ purpose: 'report', messages, temperature: 0.3, maxTokens: 700, jsonSchema: SUMMARY_SCHEMA })
     const parsed = parseJson(reply?.text ?? reply)
     if (!parsed?.summary) throw new Error('The AI reply had no summary')
     summary = {

@@ -120,6 +120,23 @@ const classCallSchema = new mongoose.Schema({
   // A listener speaking to the tutor alone ("Talk to teacher"), each time.
   whispers: [{ _id: false, userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, identity: String, startedAt: Date, endedAt: Date }],
 
+  // A listener pointing out a word the student read wrong (the lesson panel in
+  // the class): sent to the tutor, who can add it as a mark. Counted on the QC tab.
+  points: [{
+    _id: false,
+    id: String,
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    identity: String,
+    at: Date,
+    verseKey: String, // Quran word: "2:61" + position
+    position: Number,
+    qaidaLesson: Number, // or a Qaida cell
+    qaidaPage: Number,
+    line: Number,
+    cell: Number,
+    word: String,
+  }],
+
   // Last time the AI worker sent anything — the board shows "AI on" from it.
   aiSeenAt: { type: Date },
 }, { timestamps: true })

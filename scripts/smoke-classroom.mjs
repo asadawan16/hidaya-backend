@@ -117,6 +117,10 @@ async function hook(event, room, identity, extra = {}) {
 const ai = (room, events, secret = process.env.CLASSROOM_AI_SECRET) =>
   http('POST', '/classroom/ai/events', { bearer: secret, body: { room, events } })
 
+// A webhook stamped just after a class's start — so a slow run (setup against
+// Atlas can take minutes) never turns an on-time join into a late one.
+const atStart = (session, plusMin = 1) => ({ createdAt: String(Math.floor((Date.parse(`${new Date(session.date).toISOString().slice(0, 10)}T${session.scheduledStart}:00Z`) - 5 * 3600_000 + plusMin * 60_000) / 1000)) })
+
 // PKT wall clock for "now + offset minutes"
 function pktSlot(offsetMin, lengthMin = 30) {
   const start = new Date(Date.now() + offsetMin * 60_000 + 5 * 3600_000)
@@ -252,10 +256,10 @@ try {
 
   console.log('\nWebhook → attendance')
   const room = `cls_${sNow._id}`
-  ok(await hook('participant_joined', room, `tutor:${tutor._id}`) === 200, 'signed webhook accepted')
+  ok(await hook('participant_joined', room, `tutor:${tutor._id}`, atStart(sNow)) === 200, 'signed webhook accepted')
   let sess = await ClassSession.findById(sNow._id).lean()
   ok(sess.status === 'started' && sess.tutorStartedAt, 'tutor in → class started')
-  ok(await hook('participant_joined', room, `student:${ahmed._id}`) === 200, 'student joined')
+  ok(await hook('participant_joined', room, `student:${ahmed._id}`, atStart(sNow, 2)) === 200, 'student joined')
   sess = await ClassSession.findById(sNow._id).lean()
   ok(sess.attendance === 'on_time' && sess.actualStudentJoinTime, 'joined within 5 min → on time', sess.attendance)
   await hook('participant_joined', room, `obs:${qcm._id}`)
@@ -545,9 +549,22 @@ try {
   ok(r.status === 403 && r.data.code === 'whisper_off', 'switched off in settings → refused')
   await http('PUT', '/portal/classroom/settings', { user: admin, body: { whisper: { enabled: true } } })
 
+  // Pointing out a mistake from the lesson panel (QC "mistakes pointed out")
+  r = await http('POST', '/classroom/room/point', { bearer: qListen.data.token, body: { verseKey: '2:61', position: 4, word: 'لَنْ' } })
+  wd = lkCalls('sendData').at(-1)
+  ok(r.status === 200 && r.data.id && wd[2].type === 'point' && wd[2].verseKey === '2:61' && wd[2].position === 4 && wd[3].topic === 'lesson' && wd[3].destinationIdentities.join() === `tutor:${tutor._id}` && !wd[2].userId, 'a listener points out a word: only the tutor is told', wd?.[2])
+  r = await http('POST', '/classroom/room/point', { bearer: qListen.data.token, body: { qaidaLesson: 2, qaidaPage: 1, line: 3, cell: 0 } })
+  ok(r.status === 200, 'a Qaida cell can be pointed out too')
+  r = await http('POST', '/classroom/room/point', { bearer: qListen.data.token, body: { verseKey: 'nope', position: 4 } })
+  ok(r.status === 400 && r.data.code === 'bad_point', 'a point with no word is refused')
+  r = await http('POST', '/classroom/room/point', { bearer: aj.data.token, body: { verseKey: '2:61', position: 4 } })
+  ok(r.status === 403, 'the tutor does not point things out to themselves')
+  call = await ClassCall.findOne({ roomName: qListen.data.room }).lean()
+  ok(call.points.length === 2 && String(call.points[0].userId) === String(qcm._id) && call.points[0].word === 'لَنْ', 'both points are kept on the call', call.points)
+
   r = await http('GET', '/portal/classroom/qc-activity', { user: admin })
   const qa = r.data?.rows?.find(x => x.userId === String(qcm._id))
-  ok(r.status === 200 && qa && qa.classes >= 2 && qa.idleSignOuts === 1 && qa.alertsSeen >= 1 && qa.hiddenMinutes === qa.minutes, 'QC activity: classes, idle sign-outs, alerts seen, hidden minutes', qa)
+  ok(r.status === 200 && qa && qa.classes >= 2 && qa.idleSignOuts === 1 && qa.alertsSeen >= 1 && qa.hiddenMinutes === qa.minutes && qa.mistakesPointed === 2, 'QC activity: classes, idle sign-outs, alerts seen, hidden minutes, mistakes pointed out', qa)
   ok(r.data.rows.some(x => x.userId === String(admin._id)), 'everyone who can listen in is listed')
   ok(!r.data.rows.some(x => x.userId === String(coord._id)), 'a board-only coordinator (cannot listen) with no activity is not')
   r = await http('GET', '/portal/classroom/qc-activity?from=2020-01-01&to=2020-01-02', { user: admin })

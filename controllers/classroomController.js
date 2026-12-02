@@ -2,7 +2,7 @@ import crypto from 'crypto'
 import { aiSecret, entitledFeatures } from '../config/classroom.js'
 import {
   ClassroomError, handleWebhookEvent, ingestAiEvents, roomCaller, roomState, admit, removeFromRoom,
-  endFromRoom, postChat, leaveIdle, whisper, loadState, joinSession, currentClassroomSessionFor, studentInClassroomOnly,
+  endFromRoom, postChat, leaveIdle, whisper, pointOut, loadState, joinSession, currentClassroomSessionFor, studentInClassroomOnly,
 } from '../services/classroom.js'
 import { receiveWebhook } from '../services/livekit.js'
 import StudentClassLink from '../models/StudentClassLink.js'
@@ -96,6 +96,10 @@ export async function roomRemove(req, res) {
 
 export async function roomWhisper(req, res) {
   try { res.json(await whisper(await caller(req), req.body?.on !== false)) } catch (err) { fail(res, err) }
+}
+
+export async function roomPoint(req, res) {
+  try { res.json(await pointOut(await caller(req), req.body || {})) } catch (err) { fail(res, err) }
 }
 
 export async function roomIdle(req, res) {

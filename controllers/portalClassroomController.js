@@ -551,13 +551,13 @@ export async function qcActivity(req, res) {
 
     const calls = await ClassCall.find({
       scheduledAt: { $gte: start, $lt: end },
-      $or: [{ 'participants.kind': 'observer' }, { 'alerts.acks.0': { $exists: true } }],
-    }).select('participants alerts').lean()
+      $or: [{ 'participants.kind': 'observer' }, { 'alerts.acks.0': { $exists: true } }, { 'points.0': { $exists: true } }],
+    }).select('participants alerts points').lean()
 
     const rows = new Map()
     const rowFor = (id) => {
       const k = String(id)
-      if (!rows.has(k)) rows.set(k, { userId: k, minutes: 0, hiddenMinutes: 0, visibleMinutes: 0, classes: new Set(), visits: 0, idleSignOuts: 0, alertsSeen: 0, lastAt: null })
+      if (!rows.has(k)) rows.set(k, { userId: k, minutes: 0, hiddenMinutes: 0, visibleMinutes: 0, classes: new Set(), visits: 0, idleSignOuts: 0, alertsSeen: 0, mistakesPointed: 0, lastAt: null })
       return rows.get(k)
     }
     for (const call of calls) {
@@ -574,6 +574,7 @@ export async function qcActivity(req, res) {
         if (!r.lastAt || last > r.lastAt) r.lastAt = last
       }
       for (const a of call.alerts || []) for (const ack of a.acks || []) if (ack.by) rowFor(ack.by).alertsSeen++
+      for (const pt of call.points || []) if (pt.userId) rowFor(pt.userId).mistakesPointed++
     }
 
     // Everyone who can listen in is listed, so a quiet week shows as zero.
@@ -586,8 +587,6 @@ export async function qcActivity(req, res) {
       .map(r => ({
         ...r, name: names.get(r.userId), classes: r.classes.size,
         lastAt: r.lastAt ? new Date(r.lastAt).toISOString() : null,
-        // Mistakes pointed out in lessons arrive with lesson marking (Phase 2 stage 3).
-        mistakesPointed: null,
       }))
       .sort((a, b) => b.minutes - a.minutes || a.name.localeCompare(b.name))
     res.json({ from, to, rows: out })
