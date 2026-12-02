@@ -38,6 +38,8 @@ import portalHiringRoutes from './routes/portalHiringRoutes.js'
 import portalTestDayRoutes from './routes/portalTestDayRoutes.js'
 import publicCareersRoutes from './routes/publicCareersRoutes.js'
 import { runHiringReminders } from './controllers/portalHiringController.js'
+import { runParentReportJob } from './services/parentReport.js'
+import portalParentReportRoutes from './routes/portalParentReportRoutes.js'
 import portalChatRoutes from './routes/portalChatRoutes.js'
 import portalNotificationRoutes from './routes/portalNotificationRoutes.js'
 import portalAssessmentRoutes from './routes/portalAssessmentRoutes.js'
@@ -226,6 +228,7 @@ app.use('/api/portal/lessons', portalLessonRoutes)
 app.use('/api/portal/learning', portalLearningRoutes)
 app.use('/api/portal/hiring', portalHiringRoutes)
 app.use('/api/portal/test-day', portalTestDayRoutes)
+app.use('/api/portal/parent-reports', portalParentReportRoutes)
 app.use('/api/portal/chat', portalChatRoutes)
 app.use('/api/portal/notifications', portalNotificationRoutes)
 app.use('/api/portal/assessments', portalAssessmentRoutes)
@@ -342,4 +345,7 @@ server.listen(PORT, () => {
   // Hiring: one "applicants waiting too long" note a day (after 9 AM PKT).
   setTimeout(runHiringReminders, 3 * 60 * 1000)
   setInterval(runHiringReminders, 60 * 60 * 1000)
+  // Parent reports: finish AI drafts left waiting; on the 1st, last month's drafts (only if switched on)
+  setTimeout(runParentReportJob, 4 * 60 * 1000)
+  setInterval(runParentReportJob, 60 * 60 * 1000)
 })

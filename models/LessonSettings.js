@@ -69,6 +69,14 @@ const lessonSettingsSchema = new mongoose.Schema({
     testDueDays: { type: Number, default: 30, min: 7, max: 90 },
   },
 
+  // Monthly parent reports (D1): drafts on the 1st only when switched on;
+  // nothing is ever sent automatically (Q6).
+  parentReports: {
+    autoDraft: { type: Boolean, default: false },
+    lang: { type: String, enum: ['en', 'ur'], default: 'en' },
+    lastAutoMonth: { type: String, default: '' }, // 'YYYY-MM' the job last drafted
+  },
+
   // The academy's printed copy (Q1): IndoPak, 16 lines a page (production
   // lessons log lines up to 16). Page numbers are typed, never computed.
   mushaf: {

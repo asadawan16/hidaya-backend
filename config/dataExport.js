@@ -32,6 +32,7 @@ import LearningWord from '../models/LearningWord.js'
 import RevisionItem from '../models/RevisionItem.js'
 import TutorApplication from '../models/TutorApplication.js'
 import TestDayPlan from '../models/TestDayPlan.js'
+import ParentReport from '../models/ParentReport.js'
 import LearningTest from '../models/LearningTest.js'
 import LearningAttempt from '../models/LearningAttempt.js'
 import PermanentLesson from '../models/PermanentLesson.js'
@@ -116,6 +117,7 @@ export const EXPORT_COLLECTIONS = [
   { folder: 'academic', file: 'assessments', label: 'Assessments', model: Assessment },
   { folder: 'academic', file: 'assessment-templates', label: 'Assessment templates', model: AssessmentTemplate },
   { folder: 'academic', file: 'test-day-plans', label: 'Monthly test days', model: TestDayPlan },
+  { folder: 'academic', file: 'parent-reports', label: 'Monthly parent reports', model: ParentReport },
 
   { folder: 'hr', file: 'attendance', label: 'Attendance (tutors & staff)', model: TutorAttendance },
   { folder: 'hr', file: 'leave-requests', label: 'Leave requests', model: LeaveRequest },
