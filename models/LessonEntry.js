@@ -72,6 +72,7 @@ const lessonItemSchema = new mongoose.Schema({
   words: { type: Number, min: 0 },              // server-computed from ref
   quality: { type: String, enum: [...LESSON_QUALITY, ''], default: '' },
   repeat: { type: Boolean },                    // server: this portion was read before
+  fromRevise: { type: Boolean },                // added back from "Still to revise" (revision, not new)
   mistakes: { type: [mistakeSchema], default: undefined },
 }, { _id: true })
 

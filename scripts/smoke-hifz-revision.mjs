@@ -10,6 +10,10 @@
 //   • overrides (tomorrow, daily, ladder), add by hand, remove
 //   • lessons/next lists what is due; revision debt feeds the needs-attention score
 //   • a student reads their own ladder only and can't change it
+//   • fixes (Dec 2026): an after-midnight class counts on its shift-day (the
+//     day before its calendar date); "back to the ladder" never lands in the
+//     past (a seeded surah's old approval date made weeks of fake debt);
+//     removing the last surah never copies the history back in
 //
 // Runs against a THROWAWAY database (dbName hidaya_hifz_smoke) and drops it.
 // Needs MONGODB_URI and JWT_SECRET only. Run: node scripts/smoke-hifz-revision.mjs
@@ -76,7 +80,8 @@ try {
   ok(a.rung === 0 && a.due === addDays(T, 1) && a.strength < 0.7, 'weak: straight back to daily')
   ok(applyGrade({ rung: 5 }, 'strong', T).rung === 5, 'the top rung stays the top')
   ok(gradeOf('superb') === 'strong' && gradeOf('normal') === 'pass' && gradeOf('not_good') === 'weak' && gradeOf('') === 'pass', 'lesson quality → grade')
-  ok(override(it, 'tomorrow', T).due === addDays(T, 1) && override(it, 'daily', T).rung === 0 && override(it, 'ladder', T).due === addDays('2026-01-01', 4), 'overrides: tomorrow, daily, back to the ladder')
+  ok(override(it, 'tomorrow', T).due === addDays(T, 1) && override(it, 'daily', T).rung === 0 && override({ ...it, lastHeard: addDays(T, -1) }, 'ladder', T).due === addDays(T, 3), 'overrides: tomorrow, daily, back to the ladder (lastHeard + gap)')
+  ok(override(it, 'ladder', T).due === T, 'back to the ladder from an old lastHeard is due today, never in the past')
   ok(surahFromLabel('Surah Yaseen') === 36 && surahFromLabel('Surah Al-Lail') === 92 && surahFromLabel('Surah Al-Inshirah') === 94 && surahFromLabel('Hifz 5') === 0, 'labels → surahs; "Hifz 5" is unknown')
 
   // People and curriculum
@@ -93,6 +98,9 @@ try {
   const s1 = await Student.create({ name: 'Hafiz One', rollNo: 'HID-1', status: 'active', userId: stUser._id })
   stUser.linkedStudentId = s1._id; await stUser.save()
   const s2 = await Student.create({ name: 'Other', rollNo: 'HID-2', status: 'active' })
+  // Tutor A teaches s1 (the revision endpoints are for a tutor's own students).
+  const { default: ClassSlot } = await import('../models/ClassSlot.js')
+  await ClassSlot.create({ studentId: s1._id, tutorId: tA._id, dayOfWeek: 1, startTime: '21:00' })
   const ci = async (label, order) => CurriculumItem.create({ track: 'hifz', type: 'surah', label, order })
   const yaseen = await ci('Surah Yaseen', 1), lail = await ci('Surah Al-Lail', 2), generic = await ci('Hifz 5', 3), mulk = await ci('Surah Mulk', 4)
   const perm = (item, status = 'approved', days = 30) => PermanentLesson.create({ studentId: s1._id, tutorId: tA._id, curriculumItemId: item._id, status, completedDate: new Date(Date.now() - days * 86400_000) })
@@ -163,6 +171,34 @@ try {
   const risk = await refreshRisk(s1._id, { notify: false })
   ok(risk.signals.some(s => /Hifz revision 6 days overdue/.test(s)), 'the needs-attention score names the revision debt', JSON.stringify(risk))
 
+  console.log('\nAfter-midnight classes count on their shift-day')
+  const { default: ClassSession } = await import('../models/ClassSession.js')
+  const { default: StudentLessonState } = await import('../models/StudentLessonState.js')
+  const fakeEntry = (extra) => ({ _id: new mongoose.Types.ObjectId(), studentId: s1._id, items: [], date: new Date(`${addDays(T, 1)}T00:00:00.000Z`), ...extra })
+  await hearRevision(fakeEntry({ classStart: '01:00', hifzRevision: [{ n: 36, grade: 'pass' }] }))
+  let yy = await RevisionItem.findOne({ studentId: s1._id, n: 36 }).lean()
+  ok(yy.lastHeard === T && yy.due === addDays(T, 1), 'a 01:00 class stored on the next calendar day is heard on today\'s shift', JSON.stringify(yy))
+  const night = await ClassSession.create({ studentId: s1._id, tutorId: tA._id, date: new Date(`${T}T00:00:00.000Z`), scheduledStart: '02:30', scheduledEnd: '03:00', status: 'completed' })
+  await hearRevision(fakeEntry({ date: new Date(`${T}T00:00:00.000Z`), sessionId: night._id, hifzRevision: [{ n: 92, grade: 'pass' }] }))
+  const ll = await RevisionItem.findOne({ studentId: s1._id, n: 92 }).lean()
+  ok(ll.lastHeard === addDays(T, -1), 'no classStart: the class\'s own start time decides (02:30 → the shift before)', JSON.stringify(ll))
+  await hearRevision(fakeEntry({ date: new Date(`${T}T00:00:00.000Z`), classStart: '21:00', hifzRevision: [{ n: 112, grade: 'pass' }] }))
+  ok((await RevisionItem.findOne({ studentId: s1._id, n: 112 }).lean()).lastHeard === T, 'an evening class stays on its own day')
+
+  console.log('\nSeeded surahs: no fake debt, and copied in once')
+  const s3 = await Student.create({ name: 'Old Hafiz', rollNo: 'HID-3', status: 'active' })
+  await ClassSlot.create({ studentId: s3._id, tutorId: tA._id, dayOfWeek: 2, startTime: '21:00' })
+  await PermanentLesson.create({ studentId: s3._id, tutorId: tA._id, curriculumItemId: yaseen._id, status: 'approved', completedDate: new Date(Date.now() - 90 * 86400_000) })
+  r = await call(uA, 'GET', `/revision/${s3._id}`)
+  const seeded = [...r.data.due, ...r.data.upcoming][0]
+  ok(r.data.total === 1 && seeded?.lastHeard < T && r.data.debtDays === 0, 'an old surah is copied in with its approval date, nothing overdue', JSON.stringify(seeded))
+  r = await call(uA, 'PATCH', `/revision/${s3._id}/${seeded.id}`, { override: 'ladder' })
+  ok(r.status === 200 && r.data.debtDays === 0 && r.data.due.some(x => x.n === 36 && x.due === T), '"back to the ladder" on it: due today, not 89 days overdue', JSON.stringify(r.data?.due))
+  ok((await StudentLessonState.findOne({ studentId: s3._id }).lean())?.hifzSeededAt, 'the copy is recorded on the student')
+  r = await call(uA, 'DELETE', `/revision/${s3._id}/${seeded.id}`)
+  r = await call(uA, 'GET', `/revision/${s3._id}`)
+  ok(r.status === 200 && r.data.total === 0, 'removing the last surah: opening it again copies nothing back', JSON.stringify(r.data?.total))
+
   console.log('\nWho can see and change it')
   r = await call(stUser, 'GET', `/revision/${s1._id}`)
   ok(r.status === 200 && r.data.total >= 4, 'the student reads their own ladder')
@@ -170,7 +206,7 @@ try {
   ok(r.status === 403, "but not someone else's", String(r.status))
   r = await call(stUser, 'PATCH', `/revision/${s1._id}/${y._id}`, { override: 'today' })
   ok(r.status === 403, "and can't change it", String(r.status))
-  r = await call(uA, 'GET', `/revision/${s2._id}`)
+  r = await call(admin, 'GET', `/revision/${s2._id}`)
   ok(r.status === 200 && r.data.total === 0 && r.data.due.length === 0, 'a student with no Hifz has an empty ladder')
 } catch (err) {
   fail++

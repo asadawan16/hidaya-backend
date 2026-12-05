@@ -14,7 +14,13 @@
 //     only until approved; the office approves, takes back, marks sent (by
 //     hand, never sends); a sent report is kept
 //   • the student account reads only its own approved reports
-//   • the 1st-of-month job: off by default, once a month, after 9 AM PKT
+//   • the 1st-of-month job: off by default, once a month, after 9 AM PKT; a
+//     server asleep on the 1st still drafts the month later on
+//   • fixes (Dec 2026): every number in the AI text (any digits) must be a real
+//     figure and "X of Y" a true pair; a busy AI leaves the report waiting (not
+//     failed) until its retry time; a redraft mid-answer never gets the older
+//     answer; bad months are 400; who may edit is sent to the screen; /mine is
+//     trimmed for the family
 //
 // Runs against a THROWAWAY database (dbName hidaya_parent_report_smoke) and
 // drops it. AI providers are stubbed. Run: node scripts/smoke-parent-report.mjs
@@ -54,6 +60,7 @@ let aiMode = 'good'
 let lastAnswer = null
 const aiCalls = []
 let lastBody = null
+let onAnswer = null // one-shot hook run while the "AI" is answering
 const json = (status, data) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
 const completion = (text) => json(200, { choices: [{ message: { content: text }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 50 } })
 const AI = {
@@ -67,6 +74,8 @@ globalThis.fetch = async (input, init = {}) => {
   if (!provider) return realFetch(input, init)
   aiCalls.push(provider)
   lastBody = JSON.parse(init.body)
+  if (aiMode === 'busy') return new Response(JSON.stringify({ error: { message: 'Rate limit reached for requests', code: 'rate_limit_exceeded' } }), { status: 429, headers: { 'Content-Type': 'application/json', 'retry-after': '120' } })
+  if (onAnswer) { const f = onAnswer; onAnswer = null; await f() }
   const mode = aiMode === 'english_for_urdu' ? 'good' : aiMode
   // Answer from the facts in the prompt, like a real model would.
   const facts = JSON.parse((JSON.parse(init.body).messages[1].content.match(/<facts>\s*([\s\S]*?)\s*<\/facts>/) || [])[1] || '{}')
@@ -121,6 +130,14 @@ try {
   ok(checkAiBody(AI.good, sample, 'en') && !checkAiBody({ ...AI.good, summary: 'Ahmed came to 27 classes and read 900 new words this month.' }, sample, 'en'), 'an AI answer with numbers the data hasn\'t got is refused')
   ok(!checkAiBody(AI.good, sample, 'ur') && checkAiBody(AI.urdu, sample, 'ur'), 'an Urdu report must be in Urdu script')
   ok(!checkAiBody({ summary: 'Short.' }, sample, 'en'), 'an empty-ish answer is refused')
+  const say = (summary) => checkAiBody({ ...AI.good, summary }, sample, 'en')
+  ok(!say('Ahmed came to 7 classes this month and read with care.'), 'a small wrong number (7 classes) is refused too')
+  ok(say('Ahmed attended 10 of 12 classes this month and read with care.') && say('Ahmed missed 2 of 12 classes but read 90 new words.'), 'true "X of Y" pairs pass')
+  ok(!say('Ahmed attended 5 of 12 classes this month and read with care.') && !say('Ahmed attended 10 of 13 lessons, reading 2 of 3 well, and 12 of 10 more.'), 'a false "X of Y" is refused even when both numbers exist elsewhere')
+  const six = { ...sample, classes: { held: 6, missed: 2, excused: 0, late: 0 }, attendanceRate: 75 }
+  ok(!checkAiBody({ ...AI.urdu, summary: 'احمد نے اس مہینے ۶ میں سے ۴ کلاسیں لیں۔ ان کی محنت قابل تعریف ہے۔' }, six, 'ur') && checkAiBody({ ...AI.urdu, summary: 'احمد نے اس مہینے ۸ میں سے ۶ کلاسیں لیں۔ ان کی محنت قابل تعریف ہے۔' }, six, 'ur'), 'Urdu digits are checked: "4 of 6" refused, "6 of 8" kept (the real case)')
+  ok(!checkAiBody({ ...AI.urdu, summary: 'احمد نے اس مہینے ٧ کلاسیں لیں۔ ان کی محنت قابل تعریف ہے۔' }, sample, 'ur'), 'Arabic-Indic digits are checked too')
+  ok(!checkAiBody({ ...AI.good, summary: 'Ahmed attended 1234 classes this month, the teacher said.' }, { ...sample, teachers: [{ tutorId: '65a1234b5c6d7e8f90123456', name: 'T' }], tests: [{ name: 'Monthly test', score: 82, date: '2026-10-30T00:00:00.000Z' }] }, 'en'), 'ids and timestamps in the data are not "known numbers"')
 
   console.log('\nSetting up')
   const roles = {}
@@ -268,14 +285,53 @@ try {
   ok(r.status === 200 && r.data.autoDraft === true, 'the office switches it on')
   ok((await call(coord, 'DELETE', `/${rep2._id}`)).status === 200, 'a draft can be deleted')
   ok(await runParentReportJob(new Date('2026-11-01T03:00:00Z')) === null, 'not before 9 AM PKT')
-  ok(await runParentReportJob(new Date('2026-11-02T05:00:00Z')) === null, 'not on the 2nd')
-  const out = await runParentReportJob(new Date('2026-11-01T05:00:00Z'))
-  ok(out?.created === 1 && await ParentReport.exists({ studentId: s2._id, year: Y, month: M }), 'on the 1st after 9 AM: last month\'s missing drafts', out)
-  ok(await runParentReportJob(new Date('2026-11-01T07:00:00Z')) === null, 'once a month only')
+  // The server was asleep on the 1st: the 3rd still drafts last month, once.
+  const out = await runParentReportJob(new Date('2026-11-03T05:00:00Z'))
+  ok(out?.created === 1 && await ParentReport.exists({ studentId: s2._id, year: Y, month: M }), 'missed the 1st (server asleep): a later day that month drafts last month\'s missing ones', out)
+  ok(await runParentReportJob(new Date('2026-11-04T07:00:00Z')) === null, 'once a month only')
   await drainPending()
   r = await call(coord, 'GET', `/?year=${Y}&month=${M}`)
   ok(r.data.settings?.autoDraft === true && r.data.counts.sent === 1 && r.data.pendingAi === 0, 'the list shows the setting and the counts', r.data?.counts)
   ok(!(await ParentReport.exists({ studentId: s3._id })) && !(await ParentReport.exists({ studentId: s4._id })), 'still no report for a quiet month or a student who left')
+
+  console.log('\nA busy AI waits, it does not fail')
+  const rep2b = await ParentReport.findOne({ studentId: s2._id, year: Y, month: M })
+  resetCoachAiHealth()
+  aiMode = 'busy'
+  await call(admin, 'POST', `/${rep2b._id}/redraft`, { lang: 'en' })
+  await drainPending()
+  doc = await ParentReport.findById(rep2b._id).lean()
+  ok(doc.ai.status === 'pending' && doc.ai.retryAfter > new Date() && !doc.ai.requestId, 'rate limited: back to pending with a retry time', doc.ai)
+  r = await call(coord, 'GET', `/?year=${Y}&month=${M}`)
+  ok(r.data.waitingAi === 1 && r.data.pendingAi === 0 && r.data.rows.find(x => String(x._id) === String(rep2b._id))?.ai.waitingUntil, 'the list says it is waiting for the AI, not writing or failed', { w: r.data.waitingAi, p: r.data.pendingAi })
+  aiCalls.length = 0
+  aiMode = 'good'
+  resetCoachAiHealth()
+  await drainPending()
+  ok(aiCalls.length === 0 && (await ParentReport.findById(rep2b._id).lean()).ai.status === 'pending', 'not asked again before its retry time')
+  await ParentReport.updateOne({ _id: rep2b._id }, { $set: { 'ai.retryAfter': new Date(Date.now() - 1000) } })
+  await runParentReportJob(new Date('2026-11-20T05:00:00Z'))
+  await drainPending()
+  doc = await ParentReport.findById(rep2b._id).lean()
+  ok(doc.ai.status === 'ready' && /^Bilal attended 4 classes/.test(doc.body.summary), 'after the wait the hourly job writes it', doc.ai)
+
+  console.log('\nA redraft while the AI is answering')
+  onAnswer = async () => { await call(admin, 'POST', `/${rep2b._id}/redraft`, { lang: 'ur' }) }
+  await call(admin, 'POST', `/${rep2b._id}/redraft`, { lang: 'en' })
+  await drainPending()
+  doc = await ParentReport.findById(rep2b._id).lean()
+  ok(doc.lang === 'ur' && /کلاسیں/.test(doc.body.summary) && !/Bilal attended/.test(doc.body.summary) && !/Bilal attended/.test(doc.ai.body?.summary || ''), 'the older English answer is dropped; the Urdu draft keeps Urdu', { body: doc.body.summary, ai: doc.ai })
+
+  console.log('\nMonths, edit rights and the family\'s view')
+  ok((await call(coord, 'GET', '/?year=2026&month=13')).status === 400 && (await call(coord, 'POST', '/generate', { year: 'x', month: 2 })).status === 400, 'a month that makes no sense is 400 (not silently last month)')
+  ok((await call(coord, 'GET', '/')).status === 200, 'no month given: last month')
+  r = await call(qcm, 'GET', `/?year=${Y}&month=${M}`)
+  ok(r.data.rows.every(x => x.canEdit === false) && r.data.rows.every(x => x.body === undefined), 'oversight without edit rights: canEdit false on every row (the list carries no text)')
+  r = await call(uB, 'GET', `/${rep2b._id}`)
+  ok(r.data.canEdit === true, 'the tutor may edit their draft')
+  r = await call(stUser, 'GET', '/mine')
+  const mineRow = r.data.reports[0] || {}
+  ok(mineRow.ai === undefined && mineRow.editedAt === undefined && mineRow.updatedAt === undefined && (mineRow.data?.teachers || []).every(t => !t.tutorId) && mineRow.body?.summary, 'the family\'s /mine has no AI notes, edit stamps or staff ids', Object.keys(mineRow))
 } catch (err) {
   fail++
   console.error('Smoke crashed:', err)

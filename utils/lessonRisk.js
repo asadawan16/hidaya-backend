@@ -21,7 +21,9 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 /**
  * @param {object} input
  * @param {Array<{ mistakes: number, quality?: string, repeat?: boolean }>} input.lessons
- *        structured lessons, OLDEST first (the last ten are used)
+ *        structured lessons, OLDEST first (the last ten are used); `repeat` =
+ *        the lesson read nothing new (revision — Hifz sabqi/manzil, revise
+ *        items, revision lessons — is left out by the caller, studentRisk.js)
  * @param {Array<{ missed: boolean }>} input.classes  classes held or missed by the
  *        student, OLDEST first (excused misses left out); the last five are used
  * @param {number} input.openRevise  open revise items
@@ -46,7 +48,7 @@ export function computeRisk({ lessons = [], classes = [], openRevise = 0, revisi
     }
   }
 
-  // The same portion read again: not moving on.
+  // The same portion read again with nothing new: not moving on.
   const last5 = recentLessons.slice(-5)
   const repeats = last5.filter(l => l.repeat).length
   if (repeats >= 3) {

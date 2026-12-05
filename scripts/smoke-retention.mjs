@@ -7,6 +7,10 @@
 //   • the retention report: studying at month start, joins, left by reason,
 //     retention %, someone who left and came back, sources of joins, totals,
 //     the month range, permissions
+//   • fixes (Dec 2026): a student ADDED as left needs a reason too; an unknown
+//     status is 400 (was 500); imported leavers (a "left" row dated on the
+//     joining day) are "left, date not known" — not counted as leaving in their
+//     join month, totalled in leftDateUnknown instead
 //
 // Runs against a THROWAWAY database (dbName hidaya_retention_smoke) and drops it.
 // Needs MONGODB_URI and JWT_SECRET only. Run: node scripts/smoke-retention.mjs
@@ -90,6 +94,19 @@ try {
   ok(r.status === 200, 'coming back needs no reason')
   r = await call(admin, 'PATCH', `/students/${s2._id}/status`, { status: 'leave' })
   ok(r.status === 200, 'going on leave needs no reason')
+  r = await call(admin, 'PATCH', `/students/${s2._id}/status`, { status: 'gone' })
+  ok(r.status === 400 && r.data.code === 'bad_status', 'an unknown status is 400, not a server error', JSON.stringify(r))
+  r = await call(admin, 'PATCH', `/students/${s2._id}`, { status: 'gone' })
+  ok(r.status === 400, 'the edit form too')
+
+  console.log('\nAdded as left')
+  r = await call(admin, 'POST', '/students', { name: 'Old Leaver', status: 'left' })
+  ok(r.status === 400 && r.data.code === 'reason_required' && !(await Student.exists({ name: 'Old Leaver' })), 'adding a student as left without a reason is refused, nothing saved', JSON.stringify(r.data))
+  r = await call(admin, 'POST', '/students', { name: 'Old Leaver', status: 'left', leftReason: 'moved', leftNote: 'Moved abroad' })
+  const h3 = r.data?._id && await StudentStatusHistory.findOne({ studentId: r.data._id, status: 'left' }).lean()
+  ok(r.status === 201 && h3?.reasonCode === 'moved' && h3.reasonNote === 'Moved abroad', 'with a reason it is added, the reason on its history row', JSON.stringify(h3))
+  r = await call(admin, 'POST', '/students', { name: 'New Active' })
+  ok(r.status === 201, 'an ordinary new student needs no reason')
 
   console.log('\nThe retention report')
   await Student.deleteMany({}); await StudentStatusHistory.deleteMany({})
@@ -105,14 +122,20 @@ try {
   await hist(c, 'active', '2026-10-20') // came back
   await hist(d, 'leave', '2026-10-02')
   await hist(e, 'left', '2026-10-25') // before reasons: counts as unknown
+  // Imported from the spreadsheet: the "left" row is dated on the joining day.
+  const imp = await st('Imported', '2026-09-08')
+  await StudentStatusHistory.create({ studentId: imp._id, status: 'left', effectiveDate: day('2026-09-08'), comment: 'Imported from Students Data.xlsx', reasonCode: 'unknown' })
+  const imp2 = await st('Imported2', '2025-03-01')
+  await StudentStatusHistory.create({ studentId: imp2._id, status: 'left', effectiveDate: day('2025-03-01') })
   r = await call(admin, 'GET', '/reports/retention?from=2026-08&to=2026-10')
   ok(r.status === 200 && r.data.months.length === 3 && r.data.from === '2026-08', 'three months', JSON.stringify(r.data?.months?.map(m => m.month)))
   const [aug, sep, oct] = r.data.months
   ok(aug.activeAtStart === 0 && aug.joins === 2 && aug.left === 0 && aug.retention === null, 'August: 2 joined, nobody to keep yet', JSON.stringify(aug))
-  ok(sep.activeAtStart === 2 && sep.joins === 2 && sep.left === 1 && sep.leftByReason.fees === 1 && sep.retention === 50, 'September: 2 at start, 2 joined, 1 left (fees) → 50%', JSON.stringify(sep))
+  ok(sep.activeAtStart === 2 && sep.joins === 3 && sep.left === 1 && sep.leftByReason.fees === 1 && sep.retention === 50, 'September: 2 at start, 3 joined (one imported leaver), 1 left (fees) → 50%; the imported leaver is not a September leaver', JSON.stringify(sep))
   ok(oct.activeAtStart === 3 && oct.joins === 1 && oct.left === 2 && oct.leftByReason.tutor === 1 && oct.leftByReason.unknown === 1, 'October: on leave still counts as studying; C left (tutor) and came back; E unknown', JSON.stringify(oct))
   ok(Math.abs(oct.retention - 33.3) < 0.01, 'October keeps 33.3%', String(oct.retention))
-  ok(r.data.totals.joins === 5 && r.data.totals.left === 3 && r.data.totals.leftByReason.fees === 1, 'totals', JSON.stringify(r.data.totals))
+  ok(r.data.totals.joins === 6 && r.data.totals.left === 3 && r.data.totals.leftByReason.fees === 1, 'totals', JSON.stringify(r.data.totals))
+  ok(r.data.totals.leftDateUnknown === 2, 'two leavers with no real leaving date are counted apart', JSON.stringify(r.data.totals.leftDateUnknown))
   const fb = r.data.totals.sources.find(x => x.source === 'Facebook')
   ok(fb?.joins === 2 && r.data.totals.sources.some(x => x.source === 'Referred by a student' && x.joins === 1) && r.data.totals.sources.some(x => x.source === 'Not recorded'), 'sources of joins (case folded, referrals, not recorded)', JSON.stringify(r.data.totals.sources))
   ok(r.data.reasons.length === 8, 'the reason list comes with it')

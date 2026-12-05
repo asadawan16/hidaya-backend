@@ -62,6 +62,10 @@ const studentLessonStateSchema = new mongoose.Schema({
 
   // A target date to finish the Quran, for the forecast (A7).
   targetKhatmDate: { type: Date },
+
+  // When the student's approved Hifz surahs were copied onto the revision
+  // ladder (D2). Set once; removing every surah later never re-copies them.
+  hifzSeededAt: { type: Date },
 }, { timestamps: true })
 
 export default mongoose.model('StudentLessonState', studentLessonStateSchema)

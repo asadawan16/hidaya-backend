@@ -35,6 +35,11 @@ const parentReportSchema = new mongoose.Schema({
     provider: { type: String, default: '' },
     error: { type: String, default: '' },
     at: { type: Date },
+    // The AI said "busy": still pending, but not asked again before this time.
+    retryAfter: { type: Date },
+    // Stamped when a drain claims it; the answer is kept only while it matches,
+    // so a report drafted again meanwhile never gets the older answer.
+    requestId: { type: String },
     // What the AI wrote, kept even after people edit the body.
     body: { type: bodySchema },
   },

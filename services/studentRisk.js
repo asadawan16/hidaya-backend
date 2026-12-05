@@ -55,12 +55,23 @@ export async function viewerStudentScope(req) {
   return studentsOfTutor(tutorId)
 }
 
+/**
+ * "Same portion again" = a lesson that read nothing new at all. Revising well
+ * is not slipping: Hifz sabqi / manzil, revise items added back and revision
+ * lessons never count, and a repeat beside a new portion doesn't either.
+ */
+function onlyRepeats(entry) {
+  if (entry.kind === 'revision') return false
+  const read = (entry.items || []).filter(it => ['quran', 'qaida'].includes(it.ref?.kind) && !['sabqi', 'manzil'].includes(it.portion) && !it.fromRevise)
+  return read.length > 0 && read.every(it => it.repeat)
+}
+
 /** The inputs computeRisk needs, read from the student's lessons and classes. */
 export async function riskInputs(studentId) {
   const sid = oid(studentId)
   const [entries, sessions, openRevise] = await Promise.all([
     LessonEntry.find({ studentId: sid, schemaVersion: 2 }).sort({ date: -1, createdAt: -1 }).limit(10)
-      .select('quality items.mistakes items.repeat date').lean(),
+      .select('kind quality items.ref.kind items.mistakes items.repeat items.portion items.fromRevise date').lean(),
     ClassSession.find({ studentId: sid, status: { $in: ['completed', 'missed'] } }).sort({ date: -1, scheduledStart: -1 }).limit(15)
       .select('status missedReason').lean(),
     ReviseItem.countDocuments({ studentId: sid, status: 'open' }),
@@ -69,7 +80,7 @@ export async function riskInputs(studentId) {
     lessons: entries.reverse().map(e => ({
       mistakes: (e.items || []).reduce((n, it) => n + (it.mistakes?.length || 0), 0),
       quality: e.quality || '',
-      repeat: (e.items || []).some(it => it.repeat),
+      repeat: onlyRepeats(e),
     })),
     classes: sessions
       .filter(s => s.status === 'completed' || isStudentFault(s.missedReason))

@@ -87,6 +87,28 @@ function cleanMistakes(list, userId) {
 }
 
 /**
+ * Is a mark inside the item's text? A mark left over from a range the tutor
+ * then changed (another surah, fewer ayahs, another Qaida page) is dropped.
+ * A mark with no place on the text (no verse / line) is kept as it is.
+ */
+export function mistakeInRange(ref, m) {
+  if (ref?.kind === 'quran' && m.verseKey) {
+    const [s, a] = m.verseKey.split(':').map(Number)
+    const at = ayahIndex(s, a)
+    return at >= 0 && at >= ayahIndex(ref.surah, ref.ayahFrom) && at <= ayahIndex(ref.surahTo || ref.surah, ref.ayahTo || ref.ayahFrom)
+  }
+  if (ref?.kind === 'qaida' && (m.qaidaLesson != null || m.qaidaPage != null || m.qaidaLine != null)) {
+    if (m.qaidaLesson != null && m.qaidaLesson !== ref.qaidaLesson) return false
+    if (m.qaidaPage != null && m.qaidaPage !== ref.qaidaPage) return false
+    return m.qaidaLine == null || (m.qaidaLine >= ref.lineFrom && m.qaidaLine <= (ref.lineTo || ref.lineFrom))
+  }
+  return true
+}
+
+/** New reading: not a repeat, not Hifz revision (sabqi / manzil), not a revise item added back. */
+export const isNewPortion = (item) => !item.repeat && !['sabqi', 'manzil'].includes(item.portion) && !item.fromRevise
+
+/**
  * Turn a lesson body from the browser into what is stored. Classic items (no
  * `ref`) pass through untouched; structured ones get their words counted and
  * the old display strings (ayah, fromUnit/toUnit, pages/lines) composed, so
@@ -109,6 +131,8 @@ export async function prepareLesson(lesson = {}, { userId } = {}) {
     structured = true
     const out = { portion: ['', 'new', 'sabqi', 'manzil'].includes(it.portion) ? it.portion : '' }
     if (it.curriculumItemId && curriculum.has(String(it.curriculumItemId))) out.curriculumItemId = it.curriculumItemId
+    // Added back from "Still to revise": revision, never the next new portion.
+    if (it.fromRevise === true) out.fromRevise = true
     if (kind === 'quran') {
       out.ref = cleanQuranRef(it.ref)
       out.words = wordsInRange(out.ref.surah, out.ref.ayahFrom, out.ref.surahTo || out.ref.surah, out.ref.ayahTo)
@@ -132,7 +156,7 @@ export async function prepareLesson(lesson = {}, { userId } = {}) {
     out.fromUnit = unitLabel(out.fromPage, out.fromLine)
     out.toUnit = unitLabel(out.toPage, out.toLine)
     if (LESSON_QUALITY.includes(it.quality)) out.quality = it.quality
-    const mistakes = cleanMistakes(it.mistakes, userId)
+    const mistakes = cleanMistakes(it.mistakes, userId)?.filter(m => mistakeInRange(out.ref, m))
     if (mistakes?.length) out.mistakes = mistakes
     wordsRead += out.words
     items.push(out)
@@ -169,6 +193,18 @@ export async function prepareLesson(lesson = {}, { userId } = {}) {
   return fields
 }
 
+// The structured-only fields. A lesson saved again with the quick (classic)
+// form must lose them, or it keeps the old words, quality and checklist.
+const V2_FIELDS = ['schemaVersion', 'wordsRead', 'quality', 'opening', 'checklist', 'popups', 'hifzRevision']
+
+/** `fields` for entry.set(): a classic save clears what an earlier structured save left. */
+export function lessonFields(fields) {
+  if (fields.schemaVersion === 2) return fields
+  const out = { ...fields }
+  for (const k of V2_FIELDS) if (!(k in out)) out[k] = undefined
+  return out
+}
+
 // ── After a save ───────────────────────────────────────────────────────────
 
 const span = (ref) => {
@@ -192,8 +228,15 @@ const overlaps = (x, y) => {
 export async function afterLessonSaved(entry, { isNew = true, userId } = {}) {
   // Hifz revision (D2) moves for every lesson, structured or classic.
   await hearRevision(entry)
-  if (entry.schemaVersion !== 2) return entry
   const studentId = entry.studentId
+  if (entry.schemaVersion !== 2) {
+    // A word-by-word lesson re-logged with the quick form: what it left goes.
+    if (!isNew) {
+      await ReviseItem.deleteMany({ lessonEntryId: entry._id, status: 'open' })
+      await refreshPosition(studentId)
+    }
+    return entry
+  }
 
   // Repeats: the same portion read in an earlier lesson.
   const earlier = await LessonEntry.find({ studentId, schemaVersion: 2, _id: { $ne: entry._id }, date: { $lte: entry.date } })
@@ -207,20 +250,13 @@ export async function afterLessonSaved(entry, { isNew = true, userId } = {}) {
   }
   if (changed) await entry.save()
 
-  // Where the student is now.
-  const set = {}
-  const quran = [...entry.items].reverse().find(i => i.ref?.kind === 'quran' && !i.repeat)
-  if (quran) {
-    const r = quran.ref
-    set.quran = { surah: r.surahTo || r.surah, ayah: r.ayahTo || r.ayahFrom, page: r.pageTo || r.pageFrom, juz: juzOf(r.surahTo || r.surah, r.ayahTo || r.ayahFrom), at: entry.date }
-  }
-  const qaida = [...entry.items].reverse().find(i => i.ref?.kind === 'qaida' && !i.repeat)
-  if (qaida) set.qaida = { lesson: qaida.ref.qaidaLesson, page: qaida.ref.qaidaPage, line: qaida.ref.lineTo || qaida.ref.lineFrom, at: entry.date }
   const state = await StudentLessonState.findOneAndUpdate(
     { studentId },
-    { $setOnInsert: { studentId }, ...(Object.keys(set).length ? { $set: set } : {}), ...(isNew ? { $inc: { classCount: 1 } } : {}) },
+    { $setOnInsert: { studentId }, ...(isNew ? { $inc: { classCount: 1 } } : {}) },
     { upsert: true, new: true },
   )
+  // Where the student is now.
+  await refreshPosition(studentId)
   // The pop-ups this class showed are now "last shown" at this class number.
   if (entry.popups?.length) {
     for (const p of entry.popups) {
@@ -261,6 +297,52 @@ export async function afterLessonSaved(entry, { isNew = true, userId } = {}) {
   return entry
 }
 
+// The latest new portion of each kind: a lesson from the newest class date
+// (never an older class logged or changed late), not a repeat, not Hifz
+// sabqi/manzil, not a revise item, not a revision lesson.
+const NEW_ITEM = (kind) => ({ 'ref.kind': kind, repeat: { $ne: true }, portion: { $nin: ['sabqi', 'manzil'] }, fromRevise: { $ne: true } })
+
+async function latestNew(studentId, kind) {
+  const e = await LessonEntry.findOne({ studentId, schemaVersion: 2, kind: { $ne: 'revision' }, items: { $elemMatch: NEW_ITEM(kind) } })
+    .sort({ date: -1, createdAt: -1 }).select('date items').lean()
+  if (!e) return null
+  return { item: [...e.items].reverse().find(i => i.ref?.kind === kind && isNewPortion(i)), at: e.date }
+}
+
+/**
+ * Continue-from, worked out again from the lessons (so a re-log, a late log
+ * for an older class or a deleted lesson can never move it backwards).
+ */
+export async function refreshPosition(studentId) {
+  const [q, k] = await Promise.all([latestNew(studentId, 'quran'), latestNew(studentId, 'qaida')])
+  const $set = {}, $unset = {}
+  if (q?.item) {
+    const r = q.item.ref
+    $set.quran = { surah: r.surahTo || r.surah, ayah: r.ayahTo || r.ayahFrom, page: r.pageTo || r.pageFrom, juz: juzOf(r.surahTo || r.surah, r.ayahTo || r.ayahFrom), at: q.at }
+  } else $unset.quran = 1
+  if (k?.item) $set.qaida = { lesson: k.item.ref.qaidaLesson, page: k.item.ref.qaidaPage, line: k.item.ref.lineTo || k.item.ref.lineFrom, at: k.at }
+  else $unset.qaida = 1
+  const update = { $setOnInsert: { studentId } }
+  if (Object.keys($set).length) update.$set = $set
+  if (Object.keys($unset).length) update.$unset = $unset
+  await StudentLessonState.updateOne({ studentId }, update, { upsert: true })
+}
+
+/**
+ * A class's lesson was deleted (the class was reset): its revise items go, the
+ * class no longer counts, continue-from and needs attention are worked out again.
+ */
+export async function lessonRemoved(entry) {
+  if (!entry) return
+  const studentId = entry.studentId
+  await ReviseItem.deleteMany({ lessonEntryId: entry._id })
+  if (entry.schemaVersion === 2) {
+    await StudentLessonState.updateOne({ studentId, classCount: { $gt: 0 } }, { $inc: { classCount: -1 } })
+    await refreshPosition(studentId)
+  }
+  await refreshRisk(studentId)
+}
+
 // ── What the next class opens with ─────────────────────────────────────────
 
 // A small seeded random, so re-opening the runner shows the same Qaida lines.
@@ -284,7 +366,7 @@ function nextAyah(surah, ayah) {
  */
 export async function nextLesson(studentId) {
   const [student, state, settings, revise] = await Promise.all([
-    Student.findById(studentId).select('name rollNo performanceTags status').lean(),
+    Student.findById(studentId).select('name rollNo performanceTags status courseLabels').lean(),
     StudentLessonState.findOne({ studentId }).lean(),
     LessonSettings.getSettings(),
     ReviseItem.find({ studentId, status: 'open' }).sort({ createdAt: -1 }).limit(8).lean(),
@@ -325,6 +407,8 @@ export async function nextLesson(studentId) {
     student: { id: String(student._id), name: student.name, rollNo: student.rollNo || '' },
     classNumber,
     revisionMode: Boolean(state?.revisionMode),
+    // A Hifz student: the lesson editor asks New / Sabqi / Manzil for Quran.
+    hifz: (student.courseLabels || []).includes('hifz') || hifz.due.length + hifz.upcoming.length > 0,
     continueFrom: {
       quran: q?.surah ? { last: { surah: q.surah, ayah: q.ayah, page: q.page || null, juz: q.juz || null }, next: nextAyah(q.surah, q.ayah) } : null,
       qaida: state?.qaida?.lesson ? { lesson: state.qaida.lesson, page: state.qaida.page, line: state.qaida.line } : null,
@@ -340,11 +424,34 @@ export async function nextLesson(studentId) {
   }
 }
 
+// A checklist key from the label: an English slug, or (Urdu and other
+// scripts, which slug to nothing) a short hash of the label, so two Urdu
+// items never share a key.
+const slug = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40)
+function checklistKey(key, label) {
+  const k = slug(key) || slug(label)
+  if (k) return k
+  const text = String(label || '').trim()
+  if (!text) return ''
+  let h = 2166136261
+  for (const c of text) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619) }
+  return `item_${(h >>> 0).toString(36)}`
+}
+
 /** The per-student bits a tutor or the office can change. */
 export async function updateLessonState(studentId, { checklist, revisionMode, targetKhatmDate } = {}) {
   const set = {}
   if (Array.isArray(checklist)) {
-    set.checklist = checklist.slice(0, 12).map(c => ({ key: String(c?.key || c?.label || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 40), label: String(c?.label || '').trim().slice(0, 80) })).filter(c => c.key && c.label)
+    const used = new Set()
+    set.checklist = checklist.slice(0, 12)
+      .map(c => ({ key: checklistKey(c?.key, c?.label), label: String(c?.label || '').trim().slice(0, 80) }))
+      .filter(c => c.key && c.label)
+      .map(c => {
+        let key = c.key
+        for (let i = 2; used.has(key); i++) key = `${c.key.slice(0, 36)}_${i}`
+        used.add(key)
+        return { ...c, key }
+      })
   }
   if (typeof revisionMode === 'boolean') set.revisionMode = revisionMode
   if (targetKhatmDate !== undefined) set.targetKhatmDate = targetKhatmDate ? new Date(targetKhatmDate) : null

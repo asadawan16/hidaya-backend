@@ -34,5 +34,7 @@ const learningAttemptSchema = new mongoose.Schema({
 
 learningAttemptSchema.index({ studentId: 1, createdAt: -1 })
 learningAttemptSchema.index({ testId: 1 })
+// At most one open try per test link, so a double tap on Start can't use two.
+learningAttemptSchema.index({ testId: 1 }, { name: 'one_open_try', unique: true, partialFilterExpression: { status: 'started', testId: { $exists: true } } })
 
 export default mongoose.model('LearningAttempt', learningAttemptSchema)

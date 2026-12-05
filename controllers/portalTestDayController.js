@@ -1,7 +1,7 @@
 import TestDayPlan from '../models/TestDayPlan.js'
 import { logActivity } from '../utils/activityLogger.js'
 import {
-  TestDayError, testDateFor, shuffle, optionsFor, setTester, publish, unpublish, planView, mine, testDue,
+  TestDayError, testDateFor, testDayHolidays, shuffle, optionsFor, setTester, publish, unpublish, planView, mine, testDue,
 } from '../services/testDay.js'
 
 /**
@@ -40,7 +40,8 @@ export async function getPlan(req, res) {
     const { year, month } = monthOf(req.query)
     const suggested = await testDateFor(year, month)
     const plan = await TestDayPlan.findOne({ year, month })
-    res.json({ year, month, suggestedDate: suggested, plan: plan ? await planView(plan) : null })
+    // The holidays let the date box refuse a day off before the server has to.
+    res.json({ year, month, suggestedDate: suggested, holidays: await testDayHolidays(), plan: plan ? await planView(plan) : null })
   } catch (err) { fail(res, err) }
 }
 

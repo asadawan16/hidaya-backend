@@ -24,26 +24,38 @@ const fail = (res, err) => {
   return res.status(500).json({ error: 'Server error' })
 }
 
+/** The asked-for month; last month when none is given; null when one is given but makes no sense. */
 function monthOf(q = {}) {
-  const y = Number(q.year ?? q.y), m = Number(q.month ?? q.m)
+  const rawY = q.year ?? q.y, rawM = q.month ?? q.m
+  if ((rawY == null || rawY === '') && (rawM == null || rawM === '')) return pktMonths().previous // reports are about the month that has ended
+  const y = Number(rawY), m = Number(rawM)
   if (Number.isInteger(y) && y >= 2024 && y <= 2100 && Number.isInteger(m) && m >= 1 && m <= 12) return { year: y, month: m }
-  return pktMonths().previous // reports are about the month that has ended
+  return null
 }
+const badMonth = (res) => res.status(400).json({ error: 'Pick a real month (year 2024–2100, month 1–12)', code: 'bad_month' })
+
+/** May this person change the report's text? Mirrors updateReport's rules, for the screen. */
+const canEditReport = (req, r) => r.status !== 'sent'
+  && (canManage(req) || (r.status !== 'approved' && req.userPermissions?.has('lesson.log')))
 
 const lines = (v, n = 5) => (Array.isArray(v) ? v : String(v || '').split('\n')).map(x => String(x || '').trim()).filter(Boolean).slice(0, n).map(x => x.slice(0, 280))
 function cleanBody(b = {}) {
   return { summary: String(b.summary || '').trim().slice(0, 2000), strengths: lines(b.strengths), improve: lines(b.improve), homeTips: lines(b.homeTips, 4) }
 }
 
-const view = (r) => ({
+// The AI said "busy": the report is still queued, not failed.
+const aiWaitingUntil = (r) => (r.ai?.status === 'pending' && r.ai?.retryAfter && new Date(r.ai.retryAfter) > new Date() ? r.ai.retryAfter : null)
+
+const view = (r, req) => ({
   _id: r._id, year: r.year, month: r.month, monthLabel: monthLabel(r.year, r.month), lang: r.lang, status: r.status,
   student: r.studentId?.name ? { _id: r.studentId._id, name: r.studentId.name, rollNo: r.studentId.rollNo || '' } : { _id: r.studentId },
   tutor: r.tutorId?.name ? { _id: r.tutorId._id, name: r.tutorId.name } : null,
   data: r.data, body: r.body,
-  ai: { status: r.ai?.status, error: r.ai?.error || '', hasDraft: Boolean(r.ai?.body?.summary) },
+  ai: { status: r.ai?.status, error: r.ai?.error || '', hasDraft: Boolean(r.ai?.body?.summary), waitingUntil: aiWaitingUntil(r) },
   editedAt: r.editedAt, approvedAt: r.approvedAt, approvedBy: r.approvedBy?.displayName || null,
   sentVia: (r.sentVia || []).map(s => ({ channel: s.channel, at: s.at, by: s.by?.displayName || null, note: s.note })),
   updatedAt: r.updatedAt,
+  ...(req ? { canEdit: canEditReport(req, r) } : {}),
 })
 
 const populate = (q) => q.populate('studentId', 'name rollNo').populate('tutorId', 'name').populate('approvedBy', 'displayName').populate('sentVia.by', 'displayName')
@@ -60,7 +72,9 @@ async function reportFor(req, res) {
 // GET /?year&month&status&q&mine=1
 export async function listReports(req, res) {
   try {
-    const { year, month } = monthOf(req.query)
+    const ym = monthOf(req.query)
+    if (!ym) return badMonth(res)
+    const { year, month } = ym
     const filter = { year, month }
     const scope = await viewerStudentScope(req)
     if (scope) filter.studentId = { $in: scope }
@@ -72,14 +86,17 @@ export async function listReports(req, res) {
       const ids = (await Student.find({ $or: [{ name: rx }, { rollNo: rx }] }).select('_id').lean()).map(s => s._id)
       filter.studentId = scope ? { $in: ids.filter(id => scope.some(s => String(s) === String(id))) } : { $in: ids }
     }
-    const rows = await populate(ParentReport.find(filter).select('-data.teachers')).sort({ updatedAt: -1 }).limit(500).lean()
+    // One row per student per month, so this is bounded by the number of students;
+    // the cap is only a guard. The text isn't needed for the list.
+    const rows = await populate(ParentReport.find(filter).select('-data.teachers -data.tests -ai.body -body')).sort({ updatedAt: -1 }).limit(5000).lean()
     rows.sort((a, b) => String(a.studentId?.name || '').localeCompare(String(b.studentId?.name || '')))
     const settings = canManage(req) ? (await LessonSettings.getSettings()).parentReports : undefined
     res.json({
       year, month, monthLabel: monthLabel(year, month),
       counts: { draft: counts.draft || 0, edited: counts.edited || 0, approved: counts.approved || 0, sent: counts.sent || 0 },
-      pendingAi: rows.filter(r => ['pending', 'working'].includes(r.ai?.status)).length,
-      rows: rows.map(view),
+      pendingAi: rows.filter(r => ['pending', 'working'].includes(r.ai?.status) && !aiWaitingUntil(r)).length,
+      waitingAi: rows.filter(r => aiWaitingUntil(r)).length,
+      rows: rows.map(r => view(r, req)),
       settings: settings ? { autoDraft: Boolean(settings.autoDraft), lang: settings.lang || 'en' } : undefined,
     })
   } catch (err) { fail(res, err) }
@@ -88,7 +105,9 @@ export async function listReports(req, res) {
 // POST /generate { year, month, studentIds?, lang? }
 export async function generate(req, res) {
   try {
-    const { year, month } = monthOf(req.body)
+    const ym = monthOf(req.body)
+    if (!ym) return badMonth(res)
+    const { year, month } = ym
     const { current } = pktMonths()
     if (year * 12 + month > current.year * 12 + current.month) return res.status(400).json({ error: 'That month has not started yet' })
     const studentIds = Array.isArray(req.body?.studentIds) ? req.body.studentIds.filter(isId).slice(0, 1000) : undefined
@@ -102,7 +121,7 @@ export async function generate(req, res) {
 export async function getReport(req, res) {
   try {
     const r = await reportFor(req, res); if (!r) return
-    res.json(view(await populate(ParentReport.findById(r._id)).lean()))
+    res.json(view(await populate(ParentReport.findById(r._id)).lean(), req))
   } catch (err) { fail(res, err) }
 }
 
@@ -120,7 +139,7 @@ export async function updateReport(req, res) {
     r.editedBy = req.userId
     r.editedAt = new Date()
     await r.save()
-    res.json(view(await populate(ParentReport.findById(r._id)).lean()))
+    res.json(view(await populate(ParentReport.findById(r._id)).lean(), req))
   } catch (err) { fail(res, err) }
 }
 
@@ -131,7 +150,7 @@ export async function redraftReport(req, res) {
     if (['approved', 'sent'].includes(r.status)) return res.status(409).json({ error: 'Take it back from approved first', code: r.status })
     if (!canManage(req) && !req.userPermissions?.has('lesson.log')) return res.status(403).json({ error: 'You can read this report but not change it' })
     await redraft(r, { lang: req.body?.lang })
-    res.json(view(await populate(ParentReport.findById(r._id)).lean()))
+    res.json(view(await populate(ParentReport.findById(r._id)).lean(), req))
   } catch (err) { fail(res, err) }
 }
 
@@ -153,7 +172,7 @@ export async function approveReport(req, res) {
         payload: { reportId: String(r._id), link: '/portal/my-progress' },
       })
     }
-    res.json(view(await populate(ParentReport.findById(r._id)).lean()))
+    res.json(view(await populate(ParentReport.findById(r._id)).lean(), req))
   } catch (err) { fail(res, err) }
 }
 
@@ -166,7 +185,7 @@ export async function unapproveReport(req, res) {
     r.approvedAt = undefined
     r.approvedBy = undefined
     await r.save()
-    res.json(view(await populate(ParentReport.findById(r._id)).lean()))
+    res.json(view(await populate(ParentReport.findById(r._id)).lean(), req))
   } catch (err) { fail(res, err) }
 }
 
@@ -179,7 +198,7 @@ export async function markSent(req, res) {
     r.status = 'sent'
     await r.save()
     await logActivity({ level: 'info', category: 'report', action: 'parent_report_sent', message: `Parent report ${r._id} sent by hand`, req })
-    res.json(view(await populate(ParentReport.findById(r._id)).lean()))
+    res.json(view(await populate(ParentReport.findById(r._id)).lean(), req))
   } catch (err) { fail(res, err) }
 }
 
@@ -212,6 +231,15 @@ export async function myReports(req, res) {
     if (!isStudentAccount(req) || !req.user.linkedStudentId) return res.json({ reports: [] })
     const rows = await populate(ParentReport.find({ studentId: req.user.linkedStudentId, status: { $in: ['approved', 'sent'] } }))
       .sort({ year: -1, month: -1 }).limit(24).lean()
-    res.json({ reports: rows.map(r => ({ ...view(r), tutor: r.tutorId?.name ? { name: r.tutorId.name } : null, sentVia: undefined, approvedBy: undefined })) })
+    // Only what the family's view and its PDF need — no AI notes, staff ids or edit history.
+    res.json({
+      reports: rows.map(r => ({
+        _id: r._id, year: r.year, month: r.month, monthLabel: monthLabel(r.year, r.month), lang: r.lang, status: r.status,
+        student: r.studentId?.name ? { name: r.studentId.name, rollNo: r.studentId.rollNo || '' } : null,
+        tutor: r.tutorId?.name ? { name: r.tutorId.name } : null,
+        data: { ...(r.data || {}), teachers: (r.data?.teachers || []).map(t => ({ name: t.name })) },
+        body: r.body, approvedAt: r.approvedAt,
+      })),
+    })
   } catch (err) { fail(res, err) }
 }

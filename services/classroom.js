@@ -9,7 +9,7 @@ import Role from '../models/Role.js'
 import ClassSlot from '../models/ClassSlot.js'
 import {
   features as featureMap, livekitConfigured, livekitConfig, VIDEO_PRESETS, CRY_SENSITIVITY,
-  IDENTITY_PREFIX, kindOfIdentity, roomNameFor,
+  IDENTITY_PREFIX, kindOfIdentity, roomNameFor, isEntitled,
 } from '../config/classroom.js'
 import * as livekit from './livekit.js'
 import { createNotification } from '../controllers/portalNotificationController.js'
@@ -267,6 +267,10 @@ export async function joinSession(sessionId, who) {
     } else {
       known.name = name
       known.via = who.via || known.via
+      // How they come in THIS time (a listener once visible may now listen hidden).
+      known.kind = kind
+      known.hidden = hidden
+      known.removedAt = undefined
       if (lobby) known.admittedAt = undefined
       else if (!known.admittedAt) known.admittedAt = new Date()
     }
@@ -358,6 +362,10 @@ export async function roomCaller(bearer) {
   try { meta = JSON.parse(claims.metadata || '{}') } catch { meta = {} }
   const call = await ClassCall.findOne({ roomName: room })
   if (!call) throw new ClassroomError('not_found', 'Class not found', 404)
+  // Signed out for being idle, or removed: the token still verifies for hours,
+  // but it no longer speaks for someone in the class.
+  const p = call.participants.find(x => x.identity === identity)
+  if (p?.removedAt) throw new ClassroomError('signed_out', 'You are no longer in this class — rejoin it', 401)
   return { identity, kind: kindOfIdentity(identity), room, call, meta }
 }
 
@@ -389,6 +397,9 @@ export async function admit(caller, identity) {
     if (!p) throw new ClassroomError('not_found', 'They are not waiting any more', 404)
     await livekit.admitParticipant(call.roomName, identity, { kind: p.kind, via: p.via, lobby: false, monitor: false })
     p.admittedAt = new Date()
+    // Their time in class counts from here, not from the waiting room.
+    const open = p.intervals.find(i => !i.leftAt)
+    if (open && !open.admittedAt) open.admittedAt = p.admittedAt
     if (caller.meta?.userId) p.admittedBy = caller.meta.userId
     await call.save()
     pingMonitors(call)
@@ -401,7 +412,21 @@ export async function removeFromRoom(caller, identity) {
   if (kindOfIdentity(identity) === 'tutor' && caller.kind !== 'observer') {
     throw new ClassroomError('forbidden', 'You cannot remove yourself', 400)
   }
+  // A supervisor listening in is not the tutor's to send away.
+  if (kindOfIdentity(identity) === 'observer' && caller.kind !== 'observer') {
+    throw new ClassroomError('forbidden', 'You cannot remove a supervisor from the class', 403)
+  }
   await livekit.removeParticipant(caller.call.roomName, identity)
+  await withRoomLock(caller.room, async () => {
+    const call = await ClassCall.findById(caller.call._id)
+    const p = call?.participants.find(x => x.identity === identity)
+    if (!p) return
+    p.removedAt = new Date()
+    const open = p.intervals.find(i => !i.leftAt)
+    if (open) { open.leftAt = p.removedAt; open.leftReason = 'removed' }
+    await call.save()
+    pingMonitors(call)
+  })
   return { ok: true }
 }
 
@@ -422,14 +447,19 @@ export async function leaveIdle(caller) {
   await withRoomLock(caller.room, async () => {
     const call = await ClassCall.findById(caller.call._id)
     const p = call?.participants.find(x => x.identity === caller.identity)
-    const open = p?.intervals.find(i => !i.leftAt)
-    if (!open) return
-    open.leftAt = new Date()
-    open.leftReason = 'idle'
+    if (!p) return
+    // Their token stops working in the room's calls (point-outs, chat…) until they rejoin.
+    p.removedAt = new Date()
+    const open = p.intervals.find(i => !i.leftAt)
+    if (open) {
+      open.leftAt = p.removedAt
+      open.leftReason = 'idle'
+    }
     await call.save()
     pingMonitors(call)
   })
-  await livekit.removeParticipant(caller.call.roomName, caller.identity)
+  // Already gone from the room (tab closed first) is fine: their time is closed.
+  await livekit.removeParticipant(caller.call.roomName, caller.identity).catch(() => {})
   return { ok: true }
 }
 
@@ -505,6 +535,8 @@ export async function postChat(caller, text) {
   const clean = maskPhoneNumbers(String(text || '').slice(0, 1000)).trim()
   if (!clean) throw new ClassroomError('empty', 'Type a message', 400)
   const p = caller.call.participants.find(x => x.identity === caller.identity)
+  // Still in the waiting room: the class hasn't let them in, so not its chat either.
+  if (caller.kind === 'student' && !p?.admittedAt) throw new ClassroomError('waiting', 'Wait for your teacher to let you in', 403)
   const msg = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, from: caller.identity, name: p?.name || '', kind: caller.kind, text: clean, at: new Date().toISOString(), masked: clean !== String(text || '').trim() }
   await ClassCall.updateOne({ _id: caller.call._id }, { $push: { chat: { $each: [msg], $slice: -CHAT_MAX } } })
   await livekit.sendRoomData(caller.call.roomName, { type: 'chat', message: msg }, { topic: 'chat' })
@@ -557,7 +589,13 @@ export async function recordJoin(call, identity, kind, at, name) {
     p = call.participants[call.participants.length - 1]
   }
   const open = p.intervals.find(i => !i.leftAt)
-  if (!open) p.intervals.push({ joinedAt: at })
+  if (!open) {
+    p.intervals.push({
+      joinedAt: at,
+      hidden: kind === 'observer' ? Boolean(p.hidden) : undefined,
+      waiting: kind === 'student' && !p.admittedAt ? true : undefined,
+    })
+  }
 
   if (!call.startedAt) call.startedAt = at
   if (call.status !== 'live') { call.status = 'live'; call.endedAt = undefined }
@@ -612,8 +650,9 @@ async function studentArrived(call, at, first) {
   const lateAfter = state.settings.attendance?.lateAfterMinutes ?? 5
   const late = t ? at.getTime() > t.startMs + lateAfter * 60_000 : false
 
-  // A class WE marked missed comes back: the child turned up after all.
-  if (call.attendance?.outcome === 'missed' && session.status === 'missed') {
+  // A class WE marked missed comes back: the child turned up after all. One a
+  // person marked missed by hand stays as they left it.
+  if (call.attendance?.outcome === 'missed' && session.status === 'missed' && session.missedBy === 'classroom') {
     const tutorIn = call.participants.some(p => p.kind === 'tutor' && p.intervals.some(i => !i.leftAt))
     session.status = tutorIn ? 'started' : 'scheduled'
     if (tutorIn && !session.tutorStartedAt) session.tutorStartedAt = call.tutorFirstJoinedAt || at
@@ -623,9 +662,13 @@ async function studentArrived(call, at, first) {
     session.actualStudentJoinTime = at
     await session.save()
     await refreshMissedStreak(session.studentId)
+    // The absence no longer counts towards "needs attention" either.
+    const { refreshRisk } = await import('./studentRisk.js')
+    await refreshRisk(session.studentId).catch(() => {})
     call.attendance.outcome = 'late'
     call.attendance.markedAt = new Date()
     await call.save()
+    await resolveAlert(call, 'student_absent', at)
     emitToLiveBoard('live_board_changed', { action: 'reopened', sessionId: session._id })
     await livekit.sendRoomData(call.roomName, { type: 'attendance', outcome: 'late' }, { topic: 'attendance' })
     return
@@ -645,6 +688,16 @@ async function studentArrived(call, at, first) {
 }
 
 const MISSED_NOTE = 'Marked missed by the classroom: the student did not join.'
+
+/**
+ * A student's time actually in class: an interval that began in the waiting
+ * room counts from when they were let in, and not at all if they never were.
+ */
+export function admittedIntervals(intervals = []) {
+  return intervals
+    .map(i => (i.waiting ? (i.admittedAt ? { joinedAt: i.admittedAt, leftAt: i.leftAt } : null) : i))
+    .filter(Boolean)
+}
 
 /** Merge a participant's intervals (clipped to [from, to]) → minutes present. */
 export function minutesPresent(intervals, from, to, now = new Date()) {
@@ -681,13 +734,14 @@ async function finishCallDoc(call, { at = new Date(), by } = {}) {
   if (by) call.endedBy = by
   const student = call.participants.find(p => p.kind === 'student')
   const tutor = call.participants.find(p => p.kind === 'tutor')
-  call.attendance.studentMinutes = student ? minutesPresent(student.intervals) : 0
+  call.attendance.studentMinutes = student ? minutesPresent(admittedIntervals(student.intervals)) : 0
   call.attendance.tutorMinutes = tutor ? minutesPresent(tutor.intervals) : 0
   await call.save()
 
   if (call.features?.attendance && student && call.attendance.studentMinutes > 0) {
     await ClassSession.updateOne({ _id: call.sessionId }, { $set: { computedDuration: call.attendance.studentMinutes } })
   }
+  await tellStudentMissed(call)
   pingMonitors(call)
   // The summary is written by the job a couple of minutes later (summarySweep),
   // so a room that empties for a moment and reopens isn't summarised half-way.
@@ -1067,7 +1121,9 @@ async function markMissedByClassroom(session, call) {
     onlyFrom: ['scheduled', 'started'],
     notify: {
       tutor: { title: 'Class Marked Missed', body: `Your student did not join the classroom on ${when}, so the class was marked missed.` },
-      student: { title: 'Missed Class', body: `You missed your class on ${when}. Please contact your tutor to reschedule.` },
+      // Not the student yet: the class stays open and they may still walk in
+      // (then it is "late", not missed). They hear when the room closes.
+      student: null,
     },
   })
   if (!updated) return
@@ -1078,6 +1134,23 @@ async function markMissedByClassroom(session, call) {
   await livekit.sendRoomData(call.roomName, { type: 'attendance', outcome: 'missed' }, { topic: 'attendance' })
   await raiseAlert(call, { kind: 'student_absent' })
   pingMonitors(call)
+}
+
+/** The room closed on a class still missed by the classroom → now tell the student (once). */
+async function tellStudentMissed(call) {
+  if (call.attendance?.outcome !== 'missed' || call.attendance?.studentToldMissedAt) return
+  const session = await ClassSession.findById(call.sessionId).select('status missedBy studentId date scheduledStart').lean()
+  if (!session || session.status !== 'missed' || session.missedBy !== 'classroom') return
+  call.attendance.studentToldMissedAt = new Date()
+  await call.save()
+  const st = await Student.findById(session.studentId).select('userId').lean()
+  if (st?.userId) {
+    await createNotification({
+      userId: st.userId, type: 'session_missed', title: 'Missed Class',
+      body: `You missed your class on ${classWhen(session)}. Please contact your tutor to reschedule.`,
+      payload: { sessionId: session._id },
+    })
+  }
 }
 
 // ── Student link pages (/my-class/:token) ──────────────────────────────────
@@ -1094,8 +1167,29 @@ export async function studentInClassroomOnly(studentId, state) {
 }
 
 /**
+ * Classes in the order a person should be sent to them: the one on right now
+ * (the latest-starting, so back-to-back classes hand over at the bell), then
+ * one opening in a few minutes, then the next one up, then one that has just
+ * ended but is still open for a rejoin. Items are `{ s, w }` (w = joinWindow).
+ */
+export function rankForNow(items, now = Date.now()) {
+  const rank = ({ w }) => {
+    if (w.startMs <= now && now <= w.endMs) return [0, -w.startMs]
+    if (w.opensMs <= now && now < w.startMs) return [1, w.startMs]
+    if (now < w.opensMs) return [2, w.startMs]
+    return [3, -w.endMs]
+  }
+  return items
+    .map(x => ({ x, r: rank(x) }))
+    .sort((a, b) => a.r[0] - b.r[0] || a.r[1] - b.r[1])
+    .map(({ x }) => x)
+}
+
+/**
  * The classroom session a student should join now (or next, today), if their
- * tutor teaches in the classroom. Null when the classroom isn't for them.
+ * tutor teaches in the classroom. Null when the classroom isn't for them —
+ * including when the class on now (or next) is one of their Meet classes, so a
+ * student with tutors on both is never pulled out of a Meet class.
  */
 export async function currentClassroomSessionFor(studentId, state) {
   if (!state.on || !state.configured || !studentId) return null
@@ -1110,12 +1204,11 @@ export async function currentClassroomSessionFor(studentId, state) {
   }).lean()
   const now = Date.now()
   const candidates = sessions
-    .filter(s => tutorInRollout(state.settings, s.tutorId))
-    .map(s => ({ s, w: joinWindow(s, state.settings) }))
-    .filter(x => x.w && x.w.closesMs > now && x.w.startMs - now < 12 * 3600_000)
-    .sort((a, b) => a.w.startMs - b.w.startMs)
-  const pick = candidates[0]
-  if (!pick) return null
+    .map(s => ({ s, w: joinWindow(s, state.settings), classroom: tutorInRollout(state.settings, s.tutorId) }))
+    // A Meet class has no classroom to rejoin after its end.
+    .filter(x => x.w && (x.classroom ? x.w.closesMs : x.w.endMs) > now && x.w.startMs - now < 12 * 3600_000)
+  const pick = rankForNow(candidates, now)[0]
+  if (!pick || !pick.classroom) return null
   return {
     sessionId: String(pick.s._id),
     startsAt: new Date(pick.w.startMs).toISOString(),
@@ -1123,4 +1216,28 @@ export async function currentClassroomSessionFor(studentId, state) {
     opensAt: new Date(pick.w.opensMs).toISOString(),
     open: now >= pick.w.opensMs,
   }
+}
+
+/**
+ * Schedule lists (the portal and the mobile app): mark each class held in the
+ * classroom (`classroom: true`), so nobody opens the old meeting link for it.
+ * For a student account, `classroomJoinPath` is their /my-class page (null
+ * without one). Leaves rows untouched when the classroom isn't on.
+ */
+export async function tagClassroomSessions(records, { studentId } = {}) {
+  if (!records?.length || !isEntitled('classroom')) return records
+  const state = await loadState()
+  if (!state.on || !state.configured) return records
+  let path
+  if (studentId) {
+    const { default: StudentClassLink } = await import('../models/StudentClassLink.js')
+    const link = await StudentClassLink.findOne({ student: studentId, isActive: true }).select('token').lean()
+    path = link?.token ? `/my-class/${link.token}` : null
+  }
+  for (const r of records) {
+    if (!r || !tutorInRollout(state.settings, r.tutorId?._id || r.tutorId)) continue
+    r.classroom = true
+    if (studentId) r.classroomJoinPath = path
+  }
+  return records
 }

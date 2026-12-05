@@ -15,8 +15,14 @@ const intervalSchema = new mongoose.Schema({
   joinedAt: { type: Date, required: true },
   leftAt: { type: Date },
   // Why it closed, when we know: 'idle' = a listener signed out for not moving
-  // the pointer (QC activity counts these).
-  leftReason: { type: String, enum: ['idle'] },
+  // the pointer (QC activity counts these); 'removed' = taken out of the class.
+  leftReason: { type: String, enum: ['idle', 'removed'] },
+  // How they were in this time: a listener can listen hidden one visit and
+  // join visibly the next, so QC minutes and the tutor's report go by this.
+  hidden: { type: Boolean },
+  // Came in through the waiting room: attended only from `admittedAt` on.
+  waiting: { type: Boolean },
+  admittedAt: { type: Date },
 }, { _id: false })
 
 const participantSchema = new mongoose.Schema({
@@ -31,6 +37,9 @@ const participantSchema = new mongoose.Schema({
   // waiting; a participant who never needed admitting has it set at join.
   admittedAt: { type: Date },
   admittedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  // Signed out for being idle, or removed: their old token no longer works in
+  // the room's own calls. Cleared when they join again.
+  removedAt: { type: Date },
   intervals: [intervalSchema],
 }, { _id: false })
 
@@ -91,6 +100,9 @@ const classCallSchema = new mongoose.Schema({
     tutorLateAlertedAt: { type: Date },
     // The tutor's own punctuality, from their first join.
     tutorOutcome: { type: String, enum: ['', 'on_time', 'late'], default: '' },
+    // The student's "you missed your class" note waits for the room to close
+    // (they may still walk in late); set once it has gone.
+    studentToldMissedAt: { type: Date },
   },
 
   // Talk time, from the AI worker's voice detection (seconds).

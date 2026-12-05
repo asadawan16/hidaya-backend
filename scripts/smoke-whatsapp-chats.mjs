@@ -122,6 +122,9 @@ const inbound = (from, name, messages) => processWebhookPayload({
   object: 'whatsapp_business_account',
   entry: [{ changes: [{ field: 'messages', value: { metadata: { phone_number_id: 'PN_TEST' }, contacts: [{ wa_id: from, profile: { name } }], messages } }] }],
 })
+// A message has to be newer than the archive / removal it follows, at WhatsApp's
+// one-second precision — a fast local database does both in the same second.
+const nextSecond = () => new Promise(r => setTimeout(r, 1100))
 const txt = (from, body, agoSec = 0) => ({ id: `wamid.IN_${++seqIn}`, from, timestamp: nowTs(agoSec), type: 'text', text: { body } })
 const media = (from, type, payload, agoSec = 0) => ({ id: `wamid.IN_${++seqIn}`, from, timestamp: nowTs(agoSec), type, [type]: payload })
 
@@ -418,6 +421,7 @@ try {
   r = await call(getChatMessages, { ...admin, params: { id: leadId } })
   ok(r.body.chat.archived === true && r.body.chat.canManage === true && r.body.messages.length > 0, 'an archived chat still opens, marked archived')
 
+  await nextSecond() // WhatsApp timestamps are whole seconds
   await inbound(LEAD, 'Imran', [txt(LEAD, 'Hello? Any update on Tajweed classes?')])
   ok(await inList(admin) && !(await WhatsappChat.findById(leadId).lean()).archivedAt, 'a new message from the contact un-archives it')
   await call(archiveChat, { ...admin, params: { id: leadId }, body: { archived: true } })
@@ -436,6 +440,7 @@ try {
   await rebuildWhatsappChats()
   ok(!(await inList(admin)), 'a chat-list rebuild does not bring it back')
 
+  await nextSecond() // WhatsApp timestamps are whole seconds
   await inbound(LEAD, 'Imran', [txt(LEAD, 'Assalamu alaikum, I would like to book a trial')])
   r = await call(listChats, admin)
   const back = r.body.chats.find(c => String(c._id) === leadId)

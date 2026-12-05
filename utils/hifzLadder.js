@@ -50,7 +50,13 @@ export function override(item, how, today, ladder = DEFAULT_LADDER) {
     case 'today': return { due: today, override: 'today' }
     case 'tomorrow': return { due: addDays(today, 1), override: 'tomorrow' }
     case 'daily': return { rung: 0, due: today, override: 'daily' }
-    case 'ladder': return { due: addDays(item.lastHeard || today, interval(item.rung || 0, ladder)), override: '' }
+    // Back to the ladder: lastHeard + the rung's gap, but never in the past — a
+    // surah copied in with an old approval date as lastHeard must not come back
+    // weeks overdue (that debt would be invented, and it feeds the risk score).
+    case 'ladder': {
+      const due = addDays(item.lastHeard || today, interval(item.rung || 0, ladder))
+      return { due: due < today ? today : due, override: '' }
+    }
     default: return {}
   }
 }

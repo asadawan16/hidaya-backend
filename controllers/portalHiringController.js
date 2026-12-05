@@ -28,6 +28,20 @@ const isId = (v) => /^[a-f0-9]{24}$/i.test(String(v || ''))
 const str = (v, max = 200) => String(v ?? '').trim().slice(0, max)
 const fail = (res, err, what) => { console.error(`${what} error:`, err); res.status(500).json({ error: 'Server error' }) }
 const tempPassword = () => `Hid@${crypto.randomBytes(4).toString('hex')}`
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const today = () => new Date(Date.now() + 5 * 3600_000).toISOString().slice(0, 10) // PKT
+const last10 = (p) => String(p || '').replace(/\D/g, '').slice(-10)
+
+/**
+ * A phone number matched on its last 10 digits, whatever the formatting:
+ * 0300-1234567, 03001234567 and +92 300 1234567 are the same number.
+ * Null when there are fewer than 7 digits to go on.
+ */
+export function phoneMatcher(phone) {
+  const d = last10(phone)
+  if (d.length < 7) return null
+  return new RegExp(`${d.split('').join('\\D*')}\\D*$`)
+}
 
 export function stuckInfo(app, now = Date.now()) {
   const days = Math.floor((now - new Date(app.stageEnteredAt || app.createdAt).getTime()) / DAY)
@@ -73,13 +87,17 @@ export async function submitApplication(req, res) {
     const fields = cleanFields(b)
     if (!fields.name || fields.name.length < 2) return res.status(400).json({ error: 'Please write your name' })
     if (!fields.phone && !fields.email) return res.status(400).json({ error: 'Please give a phone number or an email' })
-    if (fields.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fields.email)) return res.status(400).json({ error: 'That email does not look right' })
+    if (fields.email && !EMAIL.test(fields.email)) return res.status(400).json({ error: 'That email does not look right' })
     // Applied again in the last 30 days and still open → one card, not two.
     const since = new Date(Date.now() - 30 * DAY)
-    const or = [fields.email && { email: fields.email }, fields.phone && { phone: fields.phone }].filter(Boolean)
-    const existing = await TutorApplication.findOne({ $or: or, stage: { $in: OPEN }, createdAt: { $gte: since } })
+    const phoneRx = phoneMatcher(fields.phone)
+    const or = [fields.email && { email: fields.email }, phoneRx && { phone: phoneRx }].filter(Boolean)
+    const existing = or.length ? await TutorApplication.findOne({ $or: or, stage: { $in: OPEN }, createdAt: { $gte: since } }) : null
     if (existing) {
-      existing.set({ ...fields, notes: [existing.notes, `Applied again ${new Date().toISOString().slice(0, 10)}`].filter(Boolean).join('\n') })
+      // Anyone can type someone else's email or number, so a repeat never
+      // overwrites the card: it only fills what is still empty, and anything
+      // different is written into the notes as text for a person to check.
+      mergeRepeat(existing, fields)
       await existing.save()
       return res.status(201).json({ ok: true })
     }
@@ -89,6 +107,30 @@ export async function submitApplication(req, res) {
     }
     res.status(201).json({ ok: true })
   } catch (err) { fail(res, err, 'Careers application') }
+}
+
+const REPEAT_LABEL = {
+  name: 'name', email: 'email', phone: 'phone', city: 'city', country: 'country', gender: 'gender',
+  qualifications: 'qualifications', availability: 'can teach', about: 'about', cvUrl: 'CV link',
+  experienceYears: 'years teaching', subjects: 'subjects',
+}
+const isEmpty = (v) => v == null || v === '' || (Array.isArray(v) && !v.length)
+const asText = (v) => (Array.isArray(v) ? v.join(', ') : String(v)).replace(/\s+/g, ' ').slice(0, 200)
+
+/** A repeat application: fill only the empty fields; list anything different as text in the notes. */
+export function mergeRepeat(card, fields) {
+  const changed = []
+  for (const [k, v] of Object.entries(fields)) {
+    if (!(k in REPEAT_LABEL) || isEmpty(v)) continue
+    const cur = card[k]
+    if (isEmpty(cur)) { card[k] = v; continue }
+    const same = k === 'phone' ? last10(cur) === last10(v)
+      : k === 'subjects' ? [...cur].sort().join() === [...v].sort().join()
+        : String(cur).trim().toLowerCase() === String(v).trim().toLowerCase()
+    if (!same) changed.push(`${REPEAT_LABEL[k]} "${asText(v)}"`)
+  }
+  const line = `Applied again on ${today()}${changed.length ? ` with different details: ${changed.join('; ')}` : ''}.`
+  card.notes = [card.notes, line.slice(0, 1500)].filter(Boolean).join('\n')
 }
 
 // ── The board ─────────────────────────────────────────────────────────────
@@ -155,11 +197,20 @@ export async function updateApplication(req, res) {
     const a = await TutorApplication.findById(req.params.id)
     if (!a) return res.status(404).json({ error: 'Not found' })
     const b = req.body || {}
-    a.set(cleanFields(b))
+    const fields = cleanFields(b)
+    if (fields.name !== undefined && fields.name.length < 2) return res.status(400).json({ error: 'The name can’t be empty' })
+    if (fields.email && !EMAIL.test(fields.email)) return res.status(400).json({ error: 'That email does not look right' })
+    const clearYears = b.experienceYears === '' || b.experienceYears === null
+    if (b.experienceYears !== undefined && !clearYears && fields.experienceYears === undefined) return res.status(400).json({ error: 'Years of teaching must be a number' })
+    const iv = b.interview && typeof b.interview === 'object' ? b.interview : null
+    const interviewAt = iv?.at ? new Date(iv.at) : null
+    if (interviewAt && Number.isNaN(interviewAt.getTime())) return res.status(400).json({ error: 'That interview date does not look right' })
+    a.set(fields)
+    if (clearYears) a.experienceYears = undefined
     if (b.owner !== undefined) a.owner = isId(b.owner) ? b.owner : undefined
-    if (b.interview) {
-      if (b.interview.at !== undefined) a.interview.at = b.interview.at ? new Date(b.interview.at) : undefined
-      if (b.interview.notes !== undefined) a.interview.notes = str(b.interview.notes, 4000)
+    if (iv) {
+      if (iv.at !== undefined) a.interview.at = interviewAt || undefined
+      if (iv.notes !== undefined) a.interview.notes = str(iv.notes, 4000)
       a.interview.by = req.user._id
     }
     await a.save()
@@ -176,13 +227,19 @@ export async function moveStage(req, res) {
     const a = await TutorApplication.findById(req.params.id)
     if (!a) return res.status(404).json({ error: 'Not found' })
     if (a.stage === 'hired') return res.status(409).json({ error: 'Already hired' })
+    const reopening = a.stage === 'rejected' && stage !== 'rejected'
     if (a.stage !== stage) {
       a.stage = stage
       a.stageEnteredAt = new Date()
-      a.stageHistory.push({ stage, by: req.user._id, note: str(req.body.note, 500) })
+      a.stageHistory.push({ stage, by: req.user._id, note: str(req.body.note, 500) || (reopening ? 'Reopened' : '') })
     }
     if (stage === 'rejected') a.rejectedReason = str(req.body.rejectedReason, 500)
+    if (reopening) a.rejectedReason = ''
     await a.save()
+    // A rejected candidate's English test login is switched off (it spends the
+    // coach's AI quota); reopening the card switches it back on.
+    if (stage === 'rejected') await setCandidateLogin(a, false)
+    if (reopening) await setCandidateLogin(a, true)
     res.json(view(a.toObject()))
   } catch (err) { fail(res, err, 'Move application') }
 }
@@ -194,8 +251,9 @@ export async function addTestResult(req, res) {
     const a = await TutorApplication.findById(req.params.id)
     if (!a) return res.status(404).json({ error: 'Not found' })
     const b = req.body || {}
-    const score = Number(b.score)
-    if (!Number.isFinite(score) || score < 0 || score > 100) return res.status(400).json({ error: 'Score is 0–100' })
+    // Number('') is 0, so a blank mark must be refused before it is read.
+    const score = b.score === '' || b.score == null || typeof b.score === 'boolean' ? NaN : Number(b.score)
+    if (!Number.isFinite(score) || score < 0 || score > 100) return res.status(400).json({ error: 'Write a mark from 0 to 100' })
     a.testResults.push({ kind: ['recitation', 'teaching', 'english', 'other'].includes(b.kind) ? b.kind : 'other', score: Math.round(score), note: str(b.note, 500), by: req.user._id })
     await a.save()
     res.json(view(a.toObject()))
@@ -269,6 +327,20 @@ export async function candidateRole() {
   return role
 }
 
+/**
+ * Switch a candidate's test login off (rejected) or back on (reopened) — only
+ * while it is still a candidate-only account, never once it became a tutor's.
+ */
+async function setCandidateLogin(app, on) {
+  if (!app.candidateUserId) return
+  const role = await Role.findOne({ key: 'candidate' }).select('_id').lean()
+  if (!role) return
+  await User.updateOne(
+    { _id: app.candidateUserId, roles: { $size: 1, $all: [role._id] }, status: on ? 'suspended' : 'active' },
+    { $set: { status: on ? 'active' : 'suspended' } },
+  )
+}
+
 // POST /portal/hiring/:id/candidate-account — a login for the English Coach test.
 // The password is shown once.
 export async function createCandidateAccount(req, res) {
@@ -277,6 +349,7 @@ export async function createCandidateAccount(req, res) {
     const a = await TutorApplication.findById(req.params.id)
     if (!a) return res.status(404).json({ error: 'Not found' })
     if (a.candidateUserId) return res.status(409).json({ error: 'This candidate already has a test login' })
+    if (a.stage === 'rejected') return res.status(409).json({ error: 'Reopen this applicant first' })
     if (!a.email) return res.status(400).json({ error: 'Add the candidate’s email first' })
     if (await User.exists({ email: a.email })) return res.status(409).json({ error: 'A portal account already uses this email' })
     const role = await candidateRole()
@@ -298,6 +371,7 @@ export async function hire(req, res) {
     const a = await TutorApplication.findById(req.params.id)
     if (!a) return res.status(404).json({ error: 'Not found' })
     if (a.stage === 'hired') return res.status(409).json({ error: 'Already hired' })
+    if (a.stage === 'rejected') return res.status(409).json({ error: 'This applicant was rejected — reopen the card before hiring' })
     if (!a.email) return res.status(400).json({ error: 'Add the candidate’s email first — it becomes their login' })
     const tutorRole = await Role.findOne({ key: 'tutor' })
     if (!tutorRole) return res.status(400).json({ error: 'Tutor role not found' })

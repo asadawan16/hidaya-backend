@@ -145,13 +145,20 @@ export async function runAutoMissed({ now = Date.now() } = {}) {
       const u = await User.findOne({ linkedTutorId: tutorId, status: 'active' }).select('_id').lean()
       if (!u) continue
       const one = list.length === 1
+      // Say why: the student waited in the classroom and the tutor never came,
+      // or nobody started the class.
+      const absent = list.filter(r => r.reason === 'tutor_absent').length
+      const why = one
+        ? (absent ? 'the student came to the classroom but you did not join' : 'it was never started')
+        : absent === list.length ? 'the student came to the classroom but you did not join'
+          : absent ? `they were never started or you did not join (${absent} with the student waiting)` : 'they were never started'
       await createNotification({
         userId: u._id,
         type: 'session_missed',
         title: one ? 'Class marked missed' : `${list.length} classes marked missed`,
         body: one
-          ? `Your class on ${classWhen(list[0].session)} was never started, so it was marked missed. If it was held, log its lesson from Sessions.`
-          : `${list.length} of your classes were never started, so they were marked missed. If one was held, log its lesson from Sessions.`,
+          ? `Your class on ${classWhen(list[0].session)} was marked missed because ${why}. If it was held, log its lesson from Sessions.`
+          : `${list.length} of your classes were marked missed because ${why}. If one was held, log its lesson from Sessions.`,
         payload: one ? { sessionId: list[0].session._id } : { count: list.length },
       })
     }

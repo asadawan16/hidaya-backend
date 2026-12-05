@@ -10,7 +10,7 @@ import { createNotification } from '../controllers/portalNotificationController.
 import { isAwayOn, currentShiftDate } from '../controllers/portalScheduleController.js'
 import { loadState, tutorInRollout } from './classroom.js'
 import {
-  lastWorkingDay, weekdayOf, addDays, endTime, rangeOf, shiftMinutes, assignTesters, clashFor, shiftDayOfSession,
+  lastWorkingDay, weekdayOf, addDays, endTime, rangeOf, shiftMinutes, assignTesters, clashFor, shiftDayOfSession, offDayReason,
 } from '../utils/testDay.js'
 
 /**
@@ -28,8 +28,19 @@ export class TestDayError extends Error {
 export const DONE_WITHIN_DAYS = 2
 
 export async function testDateFor(year, month) {
+  return lastWorkingDay(year, month, await testDayHolidays())
+}
+
+/** The academy's extra holidays (Lesson settings); Sundays are always off. */
+export async function testDayHolidays() {
   const s = await LessonSettings.getSettings()
-  return lastWorkingDay(year, month, s.testDay?.holidays || [])
+  return s.testDay?.holidays || []
+}
+
+const OFF_DAY_TEXT = {
+  bad_date: 'That date does not exist — pick another day',
+  sunday: 'That day is a Sunday, the weekly holiday — pick a working day',
+  holiday: 'That day is a holiday in Lesson settings — pick a working day',
 }
 
 const ids = (list) => [...new Set(list.map(String))]
@@ -58,7 +69,7 @@ async function dayPicture(date) {
     const span = rangeOf(s.startTime, endTime(s.startTime, s.durationMinutes))
     if (span && busy.has(String(s.tutorId))) busy.get(String(s.tutorId)).push(span)
   }
-  return { held, busy }
+  return { held, busy, away }
 }
 
 /** One row per student: their first class of the day. */
@@ -86,6 +97,8 @@ export async function shuffle({ year, month, date, userId }) {
   const day = date || plan?.date || await testDateFor(year, month)
   if (!day) throw new TestDayError('no_day', 'No working day left in this month')
   if (!day.startsWith(`${year}-${String(month).padStart(2, '0')}-`)) throw new TestDayError('bad_date', 'The test day must be in this month')
+  const off = offDayReason(day, await testDayHolidays())
+  if (off) throw new TestDayError(off === 'bad_date' ? 'bad_date' : 'off_day', OFF_DAY_TEXT[off])
 
   const { held, busy } = await dayPicture(day)
   const kept = new Map()
@@ -108,12 +121,12 @@ export async function shuffle({ year, month, date, userId }) {
 export async function optionsFor(plan, rowId) {
   const row = plan.rows.id(rowId)
   if (!row) throw new TestDayError('not_found', 'Row not found', 404)
-  const { busy } = await dayPicture(plan.date)
+  const { busy, away } = await dayPicture(plan.date)
   const tests = testsByTutor(plan, rowId)
   const tutors = await TutorProfile.find({ status: 'active' }).select('name tutorId').sort({ name: 1 }).lean()
   return tutors.map(t => {
     const id = String(t._id)
-    const clash = clashFor(row, id, { busy: busy.get(id) || [], tests: tests.get(id) || [] })
+    const clash = clashFor(row, id, { busy: busy.get(id) || [], tests: tests.get(id) || [], onLeave: away.has(id) })
     return { _id: id, name: t.name, tutorId: t.tutorId, working: busy.has(id), tests: (tests.get(id) || []).length, clash }
   }).sort((a, b) => Number(Boolean(a.clash)) - Number(Boolean(b.clash)) || Number(b.working) - Number(a.working) || a.tests - b.tests || a.name.localeCompare(b.name))
 }
@@ -140,20 +153,44 @@ export async function setTester(plan, rowId, testTutorId, userId) {
   } else {
     const tutor = await TutorProfile.findOne({ _id: testTutorId, status: 'active' }).select('_id').lean()
     if (!tutor) throw new TestDayError('bad_tutor', 'Choose an active tutor')
-    const { busy } = await dayPicture(plan.date)
-    const clash = clashFor(row, testTutorId, { busy: busy.get(String(testTutorId)) || [], tests: testsByTutor(plan, rowId).get(String(testTutorId)) || [] })
-    const why = { own_tutor: 'That is the student\'s own tutor', teaching: 'That tutor teaches a class of their own then', testing: 'That tutor is testing someone else then' }
+    const { busy, away } = await dayPicture(plan.date)
+    const clash = clashFor(row, testTutorId, { busy: busy.get(String(testTutorId)) || [], tests: testsByTutor(plan, rowId).get(String(testTutorId)) || [], onLeave: away.has(String(testTutorId)) })
+    const why = { own_tutor: 'That is the student\'s own tutor', on_leave: 'That tutor is on leave that day', teaching: 'That tutor teaches a class of their own then', testing: 'That tutor is testing someone else then' }
     if (clash) throw new TestDayError(clash, why[clash], clash === 'own_tutor' ? 400 : 409)
     row.testTutorId = testTutorId
     row.manual = true
   }
   plan.updatedBy = userId
   await plan.save()
-  // Already published: the new test tutor hears about it now.
-  if (plan.status === 'published' && row.testTutorId && String(row.testTutorId) !== before) {
-    await notifyTesters(plan, [String(row.testTutorId)], [row])
+  // Already published: the class is (un)flagged, and the new test tutor, the
+  // one taken off and the class tutor all hear about it now.
+  const after = row.testTutorId ? String(row.testTutorId) : ''
+  if (plan.status === 'published' && after !== before) {
+    if (!before || !after) await markSessions(plan, Boolean(after), [row])
+    if (after) await notifyTesters(plan, [after], [row])
+    await notifyRowChange(plan, row, before, after)
   }
   return plan
+}
+
+/** A published row changed: tell the test tutor taken off it and the class tutor. */
+async function notifyRowChange(plan, row, before, after) {
+  const n = await names(plan, [before, after])
+  const student = n.student.get(String(row.studentId)) || 'a student'
+  const when = `${ampm(row.start)} on ${dayLabel(plan.date)}`
+  const title = `Test day changed · ${dayLabel(plan.date)}`
+  const payload = { planId: String(plan._id), date: plan.date, link: LINK }
+  const old = before && n.tutor.get(before)
+  if (old?.userId) {
+    await createNotification({ userId: old.userId, type: 'test_day_assigned', title, body: `You no longer test ${student} at ${when}.`, payload })
+  }
+  const regular = n.tutor.get(String(row.regularTutorId))
+  if (regular?.userId) {
+    const body = after
+      ? `${n.tutor.get(after)?.name || 'Another tutor'} now joins your class with ${student} at ${when} to take the monthly test. Teach as usual and let them in.`
+      : `Nobody joins your class with ${student} at ${when} for the monthly test now. Teach as usual.`
+    await createNotification({ userId: regular.userId, type: 'test_day_assigned', title, body, payload })
+  }
 }
 
 // ── Publishing ─────────────────────────────────────────────────────────────
@@ -173,18 +210,34 @@ function sessionsFilter(plan, studentIds) {
   }
 }
 
-async function markSessions(plan, on) {
-  const studentIds = plan.rows.map(r => r.studentId)
+/**
+ * The sessions of these rows on the test day: the row's own class (its slot;
+ * a hand-made session with no slot is matched on its start time), never the
+ * student's other classes that day.
+ */
+function rowSessions(plan, rows, sessions) {
+  const want = new Map(rows.map(r => [String(r.studentId), r]))
+  return sessions.filter(s => {
+    if (shiftDayOfSession(new Date(s.date).toISOString().slice(0, 10), s.scheduledStart) !== plan.date) return false
+    const r = want.get(String(s.studentId))
+    if (!r) return false
+    return s.slotId ? String(s.slotId) === String(r.slotId) : s.scheduledStart === r.start
+  })
+}
+
+/** Flag (or unflag) the classes of the rows that have a test tutor. */
+async function markSessions(plan, on, rows = plan.rows.filter(r => r.testTutorId)) {
+  const studentIds = rows.map(r => r.studentId)
   if (!studentIds.length) return 0
-  const sessions = await ClassSession.find(sessionsFilter(plan, studentIds)).select('date scheduledStart').lean()
-  const mine = sessions.filter(s => shiftDayOfSession(new Date(s.date).toISOString().slice(0, 10), s.scheduledStart) === plan.date).map(s => s._id)
+  const sessions = await ClassSession.find(sessionsFilter(plan, studentIds)).select('studentId slotId date scheduledStart').lean()
+  const mine = rowSessions(plan, rows, sessions).map(s => s._id)
   if (!mine.length) return 0
   const res = await ClassSession.updateMany({ _id: { $in: mine } }, on ? { $set: { testDay: true } } : { $unset: { testDay: 1 } })
   return res.modifiedCount || 0
 }
 
-async function names(plan) {
-  const tutors = await TutorProfile.find({ _id: { $in: ids(plan.rows.flatMap(r => [r.regularTutorId, r.testTutorId].filter(Boolean))) } }).select('name userId').lean()
+async function names(plan, extraTutorIds = []) {
+  const tutors = await TutorProfile.find({ _id: { $in: ids([...plan.rows.flatMap(r => [r.regularTutorId, r.testTutorId]), ...extraTutorIds].filter(Boolean)) } }).select('name userId').lean()
   const students = await Student.find({ _id: { $in: plan.rows.map(r => r.studentId) } }).select('name').lean()
   return { tutor: new Map(tutors.map(t => [String(t._id), t])), student: new Map(students.map(s => [String(s._id), s.name])) }
 }
@@ -248,7 +301,8 @@ export async function unpublish(plan, userId) {
   plan.status = 'draft'
   plan.updatedBy = userId
   await plan.save()
-  await markSessions(plan, false)
+  // Every row: one whose test tutor was cleared after publishing was unflagged then.
+  await markSessions(plan, false, plan.rows)
   const n = await names(plan)
   for (const id of ids(plan.rows.filter(r => r.testTutorId).map(r => r.testTutorId))) {
     const t = n.tutor.get(id)
@@ -265,10 +319,12 @@ export async function unpublish(plan, userId) {
 
 /** Sessions made after publishing (the 10-minute job) are flagged too. */
 export async function flagNewSessions(dateStr) {
-  const plan = await TestDayPlan.findOne({ date: dateStr, status: 'published' }).select('date rows.studentId').lean()
+  const plan = await TestDayPlan.findOne({ date: dateStr, status: 'published' }).select('date rows.studentId rows.slotId rows.start rows.testTutorId').lean()
   if (!plan) return 0
-  const sessions = await ClassSession.find({ ...sessionsFilter(plan, plan.rows.map(r => r.studentId)), testDay: { $ne: true } }).select('date scheduledStart').lean()
-  const mine = sessions.filter(s => shiftDayOfSession(new Date(s.date).toISOString().slice(0, 10), s.scheduledStart) === plan.date).map(s => s._id)
+  const rows = plan.rows.filter(r => r.testTutorId)
+  if (!rows.length) return 0
+  const sessions = await ClassSession.find({ ...sessionsFilter(plan, rows.map(r => r.studentId)), testDay: { $ne: true } }).select('studentId slotId date scheduledStart').lean()
+  const mine = rowSessions(plan, rows, sessions).map(s => s._id)
   if (!mine.length) return 0
   const res = await ClassSession.updateMany({ _id: { $in: mine } }, { $set: { testDay: true } })
   return res.modifiedCount || 0

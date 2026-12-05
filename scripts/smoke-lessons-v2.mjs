@@ -269,6 +269,105 @@ try {
     r = await call(tUser, 'POST', '/lessons', { sessionId: String(s9._id), studentId: String(student._id), tutorId: String(tutor._id), date: s9.date, items: [quran(2, 15, 16, { quality: 'good' })] })
     const s9b = await ClassSession.findById(s9._id).lean()
     ok(r.status === 201 && String(s9b.lessonEntryId) === String(r.data._id) && s9b.needsLessonLog === false, 'logging from the Lessons page links the class and clears "log your lesson"')
+
+    // ── Fixes (5 Dec 2026 audit) ───────────────────────────────────────────
+    console.log('\nA saved class opens on its lesson')
+    r = await call(tUser, 'GET', `/schedule/sessions/${s1._id}`)
+    ok(r.data.lesson?._id === String(e1._id) && r.data.lesson.items[0].ref.ayahTo === 6, 'GET one session carries the lesson already saved', r.data.lesson?._id)
+    const s10 = await newSession()
+    ok((await call(tUser, 'GET', `/schedule/sessions/${s10._id}`)).data.lesson === null, '…and null for a class with none')
+
+    console.log('\n"Did not come" with nothing read')
+    r = await call(tUser, 'POST', `/schedule/sessions/${s10._id}/complete`, { attendance: 'no_show', attendanceTouched: true, lesson: { items: [] } })
+    const s10b = await ClassSession.findById(s10._id).lean()
+    ok(r.status === 200 && s10b.status === 'missed' && s10b.missedReason === 'student_absent' && s10b.attendance === 'no_show' && !s10b.needsLessonLog, 'is marked missed (student absent), never completed', [s10b.status, s10b.missedReason, s10b.needsLessonLog])
+    ok(!(await LessonEntry.exists({ sessionId: s10._id })), '…and no lesson is made')
+
+    console.log('\nContinue-from never moves backwards or sideways')
+    const before = (await StudentLessonState.findOne({ studentId: student._id }).lean()).quran
+    const old1 = await ClassSession.create({ studentId: student._id, tutorId: tutor._id, date: day(60), scheduledStart: '20:00', scheduledEnd: '20:30', status: 'scheduled' })
+    await call(tUser, 'POST', `/schedule/sessions/${old1._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(3, 1, 4, { quality: 'good' })] } })
+    let pos = (await StudentLessonState.findOne({ studentId: student._id }).lean()).quran
+    ok(pos.surah === before.surah && pos.ayah === before.ayah, 'logging an older class late leaves it where it is', [pos.surah, pos.ayah])
+    const sab = await newSession()
+    await call(tUser, 'POST', `/schedule/sessions/${sab._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(4, 1, 3, { quality: 'good', portion: 'sabqi' }), quran(5, 1, 2, { quality: 'good', fromRevise: true })] } })
+    pos = (await StudentLessonState.findOne({ studentId: student._id }).lean()).quran
+    ok(pos.surah === before.surah && pos.ayah === before.ayah, 'a Hifz sabqi portion and a revise item added back do not move it', [pos.surah, pos.ayah])
+    const eSab = await LessonEntry.findOne({ sessionId: sab._id }).lean()
+    ok(eSab.items[0].portion === 'sabqi' && eSab.items[1].fromRevise === true, 'portion and "added from revise" are kept on the items')
+    const revS = await newSession()
+    await call(tUser, 'POST', `/schedule/sessions/${revS._id}/complete`, { attendance: 'on_time', lesson: { kind: 'revision', items: [quran(6, 1, 2, { quality: 'good' })] } })
+    pos = (await StudentLessonState.findOne({ studentId: student._id }).lean()).quran
+    ok(pos.surah === before.surah, 'nor does a revision lesson', pos.surah)
+    const { quranForecast } = await import('../services/lessonSummary.js')
+    const { riskInputs } = await import('../services/studentRisk.js')
+    const fc = await quranForecast(student._id)
+    ok(fc.position?.surah === before.surah, 'the forecast reads the same position', fc.position)
+
+    console.log('\nMarks outside the range are dropped')
+    const sm = await newSession()
+    await call(tUser, 'POST', `/schedule/sessions/${sm._id}/complete`, { attendance: 'on_time', lesson: { items: [
+      quran(2, 20, 21, { quality: 'normal', mistakes: [{ verseKey: '2:20', position: 1, kind: 'letter' }, { verseKey: '2:25', position: 1, kind: 'letter' }, { verseKey: '1:1', position: 1, kind: 'letter' }] }),
+      { ref: { kind: 'qaida', qaidaLesson: 1, qaidaPage: 1, lineFrom: 1, lineTo: 2 }, mistakes: [{ qaidaLesson: 1, qaidaPage: 1, qaidaLine: 2, cell: 0 }, { qaidaLesson: 1, qaidaPage: 1, qaidaLine: 4, cell: 0 }, { qaidaLesson: 2, qaidaPage: 1, qaidaLine: 1, cell: 0 }] },
+    ] } })
+    const eM = await LessonEntry.findOne({ sessionId: sm._id }).lean()
+    ok(eM.items[0].mistakes.length === 1 && eM.items[0].mistakes[0].verseKey === '2:20', 'Quran: a mark on 2:25 or 1:1 for 2:20–21 is dropped', eM.items[0].mistakes.map(m => m.verseKey))
+    ok(eM.items[1].mistakes.length === 1 && eM.items[1].mistakes[0].qaidaLine === 2, 'Qaida: another line or lesson is dropped', eM.items[1].mistakes)
+
+    console.log('\nRe-logging with the quick form clears the word-by-word fields')
+    await call(tUser, 'POST', `/schedule/sessions/${sm._id}/complete`, { attendance: 'on_time', lesson: { items: [{ curriculumItemId: String(kalima._id), ayah: 'Kalima' }] } })
+    const eQ = await LessonEntry.findOne({ sessionId: sm._id }).lean()
+    ok(eQ.schemaVersion === undefined && eQ.wordsRead === undefined && eQ.quality === undefined && eQ.checklist === undefined && eQ.items.length === 1 && !eQ.items[0].ref, 'schemaVersion, words, quality and checklist are gone', [eQ.schemaVersion, eQ.wordsRead, eQ.quality])
+    ok((await ReviseItem.countDocuments({ lessonEntryId: eM._id, status: 'open' })) === 0, '…and so are the revise items its marks had opened')
+
+    console.log('\nRevising well is not "same portion again"')
+    const riskStudent = await Student.create({ name: 'Risk', rollNo: 'HID-L4', status: 'active' })
+    for (const items of [
+      [quran(1, 1, 7, { quality: 'good' })],
+      [quran(1, 1, 7, { quality: 'good' }), quran(2, 1, 2, { quality: 'good' })], // a repeat beside a new portion
+      [quran(1, 1, 7, { quality: 'good', portion: 'sabqi' })],                   // Hifz sabqi
+      [quran(1, 1, 7, { quality: 'good', fromRevise: true })],                   // added back from revise
+      [quran(1, 1, 7, { quality: 'good' })],                                     // only a repeat
+    ]) {
+      const ses = await newSession(riskStudent)
+      await call(tUser, 'POST', `/schedule/sessions/${ses._id}/complete`, { attendance: 'on_time', lesson: { items } })
+    }
+    const ri2 = await riskInputs(riskStudent._id)
+    ok(ri2.lessons.map(l => l.repeat).join() === 'false,false,false,false,true', 'only the lesson that read nothing new counts as a repeat', ri2.lessons.map(l => l.repeat))
+
+    console.log('\nChecklist keys in Urdu')
+    r = await call(admin, 'PUT', `/lessons/state/${riskStudent._id}`, { checklist: [{ label: 'وضو' }, { label: 'نماز' }, { label: 'Wudu' }, { label: 'wudu!' }] })
+    const keys = r.data.checklist.map(c => c.key)
+    ok(r.status === 200 && new Set(keys).size === 4 && keys.every(k => k && k !== '_'), 'every label gets its own key', keys)
+
+    console.log('\nReset removes the lesson and what came of it')
+    // The newest class (today's, made later), so it is the one continue-from follows.
+    const sr = await ClassSession.create({ studentId: student._id, tutorId: tutor._id, ...at, status: 'started' })
+    await call(tUser, 'POST', `/schedule/sessions/${sr._id}/complete`, { attendance: 'on_time', lesson: { items: [quran(2, 30, 31, { quality: 'normal', mistakes: [{ verseKey: '2:30', position: 1, kind: 'letter' }] })] } })
+    const eR = await LessonEntry.findOne({ sessionId: sr._id }).lean()
+    const countBefore = (await StudentLessonState.findOne({ studentId: student._id }).lean()).classCount
+    ok((await ReviseItem.countDocuments({ lessonEntryId: eR._id })) === 1 && (await StudentLessonState.findOne({ studentId: student._id }).lean()).quran.ayah === 31, 'a lesson with a mark: one revise item, continue-from at 2:31')
+    const superUser = await mk('super', 'super_admin')
+    r = await call(superUser, 'POST', `/schedule/sessions/${sr._id}/reset`)
+    const stR = await StudentLessonState.findOne({ studentId: student._id }).lean()
+    ok(r.status === 200 && !(await LessonEntry.exists({ _id: eR._id })) && (await ReviseItem.countDocuments({ lessonEntryId: eR._id })) === 0, 'the class resets: its lesson and its revise items go', r.status)
+    ok(stR.classCount === countBefore - 1 && !(stR.quran.surah === 2 && stR.quran.ayah === 31), 'the class no longer counts and continue-from goes back', [stR.classCount, countBefore, stR.quran])
+
+    console.log('\nA tutor logs only for their own students and classes')
+    const t2Profile = await TutorProfile.create({ tutorId: 'T-2', userId: otherTutor._id, name: 'Tutor Two' })
+    await User.updateOne({ _id: otherTutor._id }, { linkedTutorId: t2Profile._id })
+    r = await call(otherTutor, 'POST', '/lessons', { studentId: String(student._id), tutorId: String(t2Profile._id), date: new Date(), items: [quran(2, 40, 41)] })
+    ok(r.status === 403, 'another tutor cannot log a lesson for this student', r.status)
+    r = await call(otherTutor, 'POST', '/lessons', { sessionId: String(s1._id), studentId: String(student._id), tutorId: String(t2Profile._id), date: new Date(), items: [quran(2, 40, 41)] })
+    ok(r.status === 403, "…nor through someone else's class", r.status)
+    r = await call(tUser, 'POST', '/lessons', { sessionId: String(s1._id), studentId: String(other._id), tutorId: String(tutor._id), date: new Date(), items: [quran(2, 40, 41)] })
+    ok(r.status === 400, 'a class must belong to the student it is logged for', r.status)
+    r = await call(admin, 'POST', '/lessons', { sessionId: String(new mongoose.Types.ObjectId()), studentId: String(student._id), tutorId: String(tutor._id), date: new Date(), items: [quran(2, 40, 41)] })
+    ok(r.status === 404, 'a class that does not exist is refused', r.status)
+    ok((await call(otherTutor, 'GET', `/lessons/revision/${student._id}`)).status === 404 && (await call(otherTutor, 'POST', `/lessons/revision/${student._id}`, { n: 36 })).status === 404, "another tutor cannot read or change this student's Hifz revision")
+    const ClassSlot = (await import('../models/ClassSlot.js')).default
+    await ClassSlot.collection.insertOne({ studentId: student._id, tutorId: t2Profile._id, dayOfWeek: 1, startTime: '20:00', durationMinutes: 30, active: true })
+    ok((await call(otherTutor, 'GET', `/lessons/revision/${student._id}`)).status === 200, '…until they teach the student')
   } finally {
     server.close()
   }

@@ -8,7 +8,9 @@ import { studentSummary, parseRange, quranForecast } from '../services/lessonSum
 import { revisionView, setOverride, addManual, addFromApproval } from '../services/hifzRevision.js'
 import RevisionItem from '../models/RevisionItem.js'
 import { OVERRIDES } from '../utils/hifzLadder.js'
-import { prepareLesson, afterLessonSaved, nextLesson, updateLessonState, refLabel, LessonError } from '../services/lessonFlow.js'
+import { prepareLesson, afterLessonSaved, nextLesson, updateLessonState, refLabel, lessonFields, LessonError } from '../services/lessonFlow.js'
+import { viewerStudentScope } from '../services/studentRisk.js'
+import TutorProfile from '../models/TutorProfile.js'
 import { currentShiftDate } from './portalScheduleController.js'
 import PermanentLesson from '../models/PermanentLesson.js'
 import CurriculumItem from '../models/CurriculumItem.js'
@@ -18,6 +20,22 @@ import { createNotification, notifyRoles } from './portalNotificationController.
 import { summarizeLesson, detailLessonItems } from './portalStudentProgressController.js'
 
 // ─── Daily Lesson Entries ───
+
+// Approvers and the office act for any student; a tutor only for the students
+// they teach now (open assignments + active slots — studentRisk#viewerStudentScope).
+const actsForAnyStudent = (req) => req.userPermissions?.has('lesson.approve') || req.userPermissions?.has('student.update')
+
+async function isOwnStudent(req, studentId) {
+  if (actsForAnyStudent(req)) return true
+  const scope = await viewerStudentScope(req)
+  return scope === null || scope.includes(String(studentId))
+}
+
+async function myTutorId(req) {
+  if (req.user?.linkedTutorId) return String(req.user.linkedTutorId)
+  const tp = await TutorProfile.findOne({ userId: req.user?._id }).select('_id').lean()
+  return tp ? String(tp._id) : null
+}
 
 export async function listLessons(req, res) {
   try {
@@ -84,6 +102,21 @@ export async function createLesson(req, res) {
       return res.status(400).json({ error: 'studentId, tutorId, and date are required' })
     }
 
+    // The class (when given) must be this student's; a tutor logs only for
+    // their own students, or for a class of their own (a substitute's).
+    let session = null
+    if (sessionId) {
+      session = /^[a-f0-9]{24}$/i.test(String(sessionId)) ? await ClassSession.findById(sessionId) : null
+      if (!session) return res.status(404).json({ error: 'Class not found' })
+      if (String(session.studentId) !== String(studentId)) return res.status(400).json({ error: 'That class belongs to another student' })
+    }
+    if (!actsForAnyStudent(req)) {
+      const mine = session && String(session.tutorId) === (await myTutorId(req))
+      if (session ? !mine : !(await isOwnStudent(req, studentId))) {
+        return res.status(403).json({ error: 'You can only log lessons for your own students and classes.' })
+      }
+    }
+
     // Structured (Phase 2) items are checked and their words counted here.
     const prepared = await prepareLesson(req.body, { userId: req.user?._id })
     const fields = {
@@ -99,15 +132,14 @@ export async function createLesson(req, res) {
     }
 
     // One lesson per class: a lesson for a class that already has one updates it.
-    const session = sessionId && /^[a-f0-9]{24}$/i.test(String(sessionId)) ? await ClassSession.findById(sessionId) : null
     let entry = session?.lessonEntryId ? await LessonEntry.findById(session.lessonEntryId) : null
     if (!entry && session) entry = await LessonEntry.findOne({ sessionId: session._id }).sort({ createdAt: 1 })
     const firstSave = !entry
     if (entry) {
-      entry.set(fields)
+      entry.set(lessonFields(fields))
       await entry.save()
     } else {
-      entry = await LessonEntry.create({ sessionId: session?._id || sessionId, ...fields })
+      entry = await LessonEntry.create({ sessionId: session?._id, ...fields })
     }
     if (session) {
       session.lessonEntryId = entry._id
@@ -469,6 +501,7 @@ export async function getRevision(req, res) {
     const { studentId } = req.params
     if (rejectForeignStudent(req, res, studentId)) return
     if (!okId(studentId) || !(await Student.exists({ _id: studentId }))) return res.status(404).json({ error: 'Student not found' })
+    if (!isStudentAccount(req) && !(await isOwnStudent(req, studentId))) return res.status(404).json({ error: 'Student not found' })
     res.json(await revisionView(studentId))
   } catch (err) { lessonFail(res, err, 'Hifz revision') }
 }
@@ -479,6 +512,7 @@ export async function addRevision(req, res) {
     const { studentId } = req.params
     const n = Math.round(Number(req.body?.n))
     if (!okId(studentId) || !(await Student.exists({ _id: studentId }))) return res.status(404).json({ error: 'Student not found' })
+    if (!(await isOwnStudent(req, studentId))) return res.status(404).json({ error: 'Student not found' })
     if (!(n >= 1 && n <= 114)) return res.status(400).json({ error: 'Pick a surah' })
     await addManual(studentId, n)
     res.status(201).json(await revisionView(studentId))
@@ -490,6 +524,7 @@ export async function overrideRevision(req, res) {
   try {
     const { studentId, itemId } = req.params
     if (!okId(studentId) || !okId(itemId)) return res.status(404).json({ error: 'Not found' })
+    if (!(await isOwnStudent(req, studentId))) return res.status(404).json({ error: 'Not found' })
     if (!OVERRIDES.includes(req.body?.override)) return res.status(400).json({ error: 'Choose today, tomorrow, daily or ladder' })
     const item = await setOverride(studentId, itemId, req.body.override, req.user._id)
     if (!item) return res.status(404).json({ error: 'Not found' })
@@ -502,6 +537,7 @@ export async function removeRevision(req, res) {
   try {
     const { studentId, itemId } = req.params
     if (!okId(studentId) || !okId(itemId)) return res.status(404).json({ error: 'Not found' })
+    if (!(await isOwnStudent(req, studentId))) return res.status(404).json({ error: 'Not found' })
     const r = await RevisionItem.deleteOne({ _id: itemId, studentId })
     if (!r.deletedCount) return res.status(404).json({ error: 'Not found' })
     res.json(await revisionView(studentId))

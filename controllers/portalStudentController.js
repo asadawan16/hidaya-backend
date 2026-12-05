@@ -20,6 +20,8 @@ import { logActivity } from '../utils/activityLogger.js'
 import { sendToUser, portalWelcomeEmail } from '../services/mailer.js'
 import { createNotification } from './portalNotificationController.js'
 
+const STUDENT_STATUSES = ['active', 'leave', 'left', 'pending']
+
 // Generate next roll number
 async function generateRollNo() {
   const last = await Student.findOne({ rollNo: { $regex: /^HID\d+$/ } })
@@ -191,6 +193,14 @@ export async function createStudent(req, res) {
     if (!data.name) {
       return res.status(400).json({ error: 'Student name is required' })
     }
+    if (data.status !== undefined && !STUDENT_STATUSES.includes(data.status)) {
+      return res.status(400).json({ error: 'Unknown status', code: 'bad_status' })
+    }
+    // Added straight in as "left" (an old student entered late) still needs a reason (D4).
+    const leftOnCreate = data.status === 'left'
+    if (leftOnCreate && !LEAVING_REASON_KEYS.includes(data.leftReason)) {
+      return res.status(400).json({ error: 'Pick why the student left', code: 'reason_required' })
+    }
 
     // Empty referrer must be unset — '' is not a castable ObjectId
     if (!data.referredByStudent) delete data.referredByStudent
@@ -244,6 +254,7 @@ export async function createStudent(req, res) {
       status: student.status,
       effectiveDate: new Date(),
       comment: 'Student created',
+      ...(leftOnCreate ? { reasonCode: data.leftReason, reasonNote: String(data.leftNote || '').slice(0, 500) } : {}),
       changedBy: req.userId,
     })
 
@@ -310,6 +321,9 @@ export async function updateStudent(req, res) {
     const data = req.body
     const oldStatus = student.status
     const oldFamilyId = student.familyId?.toString()
+    if (data.status !== undefined && !STUDENT_STATUSES.includes(data.status)) {
+      return res.status(400).json({ error: 'Unknown status', code: 'bad_status' })
+    }
 
     // Setting a student to "left" needs a reason (D4) — checked before anything changes.
     const leaving = data.status === 'left' && oldStatus !== 'left'
@@ -424,6 +438,7 @@ export async function changeStudentStatus(req, res) {
   try {
     const { status, comment, reasonCode, reasonNote } = req.body
     if (!status) return res.status(400).json({ error: 'Status is required' })
+    if (!STUDENT_STATUSES.includes(status)) return res.status(400).json({ error: 'Unknown status', code: 'bad_status' })
 
     const student = await Student.findById(req.params.id)
     if (!student) return res.status(404).json({ error: 'Student not found' })

@@ -10,7 +10,7 @@ import { isStudentAccount } from '../middleware/studentScope.js'
 import { entitledCatalog, entitledFeatures, livekitConfigured, aiSecret, VIDEO_PRESETS } from '../config/classroom.js'
 import {
   loadState, joinSession, tutorInRollout, sessionTimes, joinWindow, ClassroomError,
-  generateSummary, finishCall, pingMonitors, msPresent, minutesPresent, usersWithPermission,
+  generateSummary, finishCall, pingMonitors, msPresent, minutesPresent, usersWithPermission, rankForNow,
 } from '../services/classroom.js'
 import * as livekit from '../services/livekit.js'
 import { isTesterFor } from '../services/testDay.js'
@@ -68,6 +68,8 @@ export async function getConfig(req, res) {
       out.rollout = s.rollout
       out.pilotTutorIds = (s.pilotTutorIds || []).map(String)
     } else {
+      // "Everyone" is no secret, and covers a substitute or make-up tutor too.
+      out.rollout = s.rollout
       const slots = await ClassSlot.find({ studentId: req.user.linkedStudentId, active: true }).select('tutorId').lean()
       out.classroomTutorIds = [...new Set(slots.map(x => String(x.tutorId)))].filter(id => tutorInRollout(s, id))
     }
@@ -86,17 +88,19 @@ export async function getMine(req, res) {
     const shift = currentShiftDate()
     const from = new Date(`${shift}T00:00:00Z`)
     const to = new Date(from.getTime() + 2 * 86400_000)
-    const q = { date: { $gte: from, $lt: to }, status: { $in: ['scheduled', 'started'] } }
+    // A class the classroom marked missed is still open for a late student.
+    const q = { date: { $gte: from, $lt: to }, $or: [{ status: { $in: ['scheduled', 'started'] } }, { status: 'missed', missedBy: 'classroom' }] }
     if (isStudentAccount(req)) q.studentId = req.user.linkedStudentId
     else if (req.user.linkedTutorId) q.tutorId = req.user.linkedTutorId
     else return res.json({ sessions: [] })
     const sessions = await ClassSession.find(q).populate('studentId', 'name rollNo').populate('tutorId', 'name').lean()
     const now = Date.now()
-    const out = sessions
+    // The class on now first (not the earliest still open), so back-to-back
+    // classes never send anyone into the one that just finished.
+    const out = rankForNow(sessions
       .filter(s => tutorInRollout(state.settings, s.tutorId?._id))
       .map(s => ({ s, w: joinWindow(s, state.settings) }))
-      .filter(x => x.w && x.w.closesMs > now)
-      .sort((a, b) => a.w.startMs - b.w.startMs)
+      .filter(x => x.w && x.w.closesMs > now), now)
       .slice(0, 10)
       .map(({ s, w }) => ({
         sessionId: String(s._id),
@@ -116,6 +120,7 @@ export async function getMine(req, res) {
 export async function join(req, res) {
   try {
     const state = await requireOn(res); if (!state) return
+    if (!/^[a-f0-9]{24}$/i.test(String(req.params.id))) return res.status(400).json({ error: 'That is not a class link', code: 'bad_id' })
     const session = await ClassSession.findById(req.params.id).select('tutorId studentId date scheduledStart').lean()
     if (!session) return res.status(404).json({ error: 'Class not found', code: 'not_found' })
 
@@ -196,13 +201,27 @@ function seenOf(call) {
   return by.length ? { at: new Date(at).toISOString(), by } : null
 }
 
-/** When the student came in (waiting room included) while the tutor is not there; else null. */
-function studentWaitingSince(call) {
+// A tutor whose connection drops for a moment is not "gone": the board waits
+// this long before counting the student as waiting for them.
+const TUTOR_GONE_GRACE_MS = 60_000
+
+/**
+ * The student is in (waiting room included) and the tutor is not: since when
+ * the student has been left waiting — from their arrival, or from the tutor's
+ * last leaving if that was later. `tutorLeft` says the tutor had been in.
+ * Null when nobody is waiting.
+ */
+function studentWaiting(call, now = Date.now()) {
   const people = call?.participants || []
   const open = (p) => (p.intervals || []).filter(i => !i.leftAt)
-  if (people.some(p => p.kind === 'tutor' && open(p).length)) return null
+  const tutors = people.filter(p => p.kind === 'tutor')
+  if (tutors.some(p => open(p).length)) return null
   const since = people.filter(p => p.kind === 'student').flatMap(p => open(p).map(i => new Date(i.joinedAt).getTime()))
-  return since.length ? new Date(Math.min(...since)).toISOString() : null
+  if (!since.length) return null
+  const tutorLeft = Math.max(0, ...tutors.flatMap(p => (p.intervals || []).map(i => (i.leftAt ? new Date(i.leftAt).getTime() : 0))))
+  if (tutorLeft && now - tutorLeft < TUTOR_GONE_GRACE_MS) return null
+  const from = Math.max(Math.min(...since), tutorLeft)
+  return { since: new Date(from).toISOString(), tutorLeft: tutorLeft > 0 && tutorLeft >= Math.min(...since) }
 }
 
 // GET /live — every classroom class of the shift in progress, with what's happening.
@@ -228,6 +247,7 @@ export async function getLive(req, res) {
     const rows = sessions.map(session => {
       const call = byId.get(String(session._id)) || null
       const t = sessionTimes(session)
+      const waitingFor = studentWaiting(call, now)
       return {
         sessionId: String(session._id),
         callId: call ? String(call._id) : null,
@@ -245,7 +265,9 @@ export async function getLive(req, res) {
         silent: Boolean(call?.alerts?.some(a => a.kind === 'teacher_silent' && !a.resolvedAt)),
         assignedToMe: (session.tutorId?.qcUserIds || []).some(id => String(id) === me),
         seen: seenOf(call),
-        studentWaitingSince: studentWaitingSince(call),
+        studentWaitingSince: waitingFor?.since || null,
+        // The tutor had been in and left (rather than never coming).
+        tutorLeft: Boolean(waitingFor?.tutorLeft),
         tutorOutcome: call?.attendance?.tutorOutcome || '',
         talk: call?.features?.talk_time ? call.talk : null,
         transcriptLines: call?.transcriptLines || 0,
@@ -345,9 +367,16 @@ export async function getCall(req, res) {
       tutor: { id: String(call.tutorId?._id || ''), name: call.tutorId?.name || '' },
       session: session ? { status: session.status, attendance: session.attendance || '', track: session.slotId?.track || '', notes: session.notes || '', computedDuration: session.computedDuration ?? null } : null,
       features: { attendance: !!f.attendance, transcript: !!f.transcript, summary: !!f.summary, talk_time: !!f.talk_time, cry_alert: !!f.cry_alert, silence_alert: !!f.silence_alert },
+      // The tutor's own report never shows a supervisor's unseen listening —
+      // per visit, since one listener may be hidden one time and visible the next.
       participants: call.participants
-        .filter(p => monitor || !p.hidden)
-        .map(p => ({ identity: p.identity, kind: p.kind, name: p.name, via: p.via, hidden: p.hidden, admittedAt: p.admittedAt, intervals: p.intervals })),
+        .map(p => {
+          const hiddenVisit = (i) => (i.hidden ?? p.hidden) === true
+          const intervals = monitor || p.kind !== 'observer' ? p.intervals : p.intervals.filter(i => !hiddenVisit(i))
+          return { p, intervals }
+        })
+        .filter(({ p, intervals }) => monitor || p.kind !== 'observer' || intervals.length)
+        .map(({ p, intervals }) => ({ identity: p.identity, kind: p.kind, name: p.name, via: p.via, hidden: monitor ? p.hidden : false, admittedAt: p.admittedAt, intervals })),
       attendance: call.attendance,
       alerts: call.alerts.map(alertView),
       talk: f.talk_time ? call.talk : null,
@@ -566,7 +595,10 @@ export async function qcActivity(req, res) {
         const r = rowFor(p.userId)
         const mins = minutesPresent(p.intervals)
         r.minutes += mins
-        if (p.hidden) r.hiddenMinutes += mins; else r.visibleMinutes += mins
+        // Hidden or visible per visit (older calls: the participant's last way in).
+        const hiddenMins = minutesPresent(p.intervals.filter(i => (i.hidden ?? p.hidden) === true))
+        r.hiddenMinutes += hiddenMins
+        r.visibleMinutes += Math.max(0, mins - hiddenMins)
         r.classes.add(String(call._id))
         r.visits += p.intervals.length
         r.idleSignOuts += p.intervals.filter(i => i.leftReason === 'idle').length

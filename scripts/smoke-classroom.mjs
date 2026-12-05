@@ -50,7 +50,7 @@ const { default: classroomRoutes } = await import('../routes/classroomRoutes.js'
 const { default: publicClassLinkRoutes } = await import('../routes/publicClassLinkRoutes.js')
 const { webhook } = await import('../controllers/classroomController.js')
 const { setRoomServiceForTests } = await import('../services/livekit.js')
-const { runClassroomJobs, minutesPresent } = await import('../services/classroom.js')
+const { runClassroomJobs, minutesPresent, admittedIntervals, tagClassroomSessions } = await import('../services/classroom.js')
 const { autoCompleteOverrunSessions } = await import('../controllers/portalScheduleController.js')
 
 let pass = 0, fail = 0
@@ -201,6 +201,7 @@ try {
   ok(r.data.inRollout === false, 'other tutor: not in rollout')
   r = await http('GET', '/portal/classroom/config', { user: sUser })
   ok(r.data.available && !('pilotTutorIds' in r.data), 'student account never gets the pilot list')
+  ok(r.data.rollout === 'pilot', 'student account is told the rollout mode (so "everyone" covers a substitute tutor)', r.data.rollout)
   await ClassSlot.create({ studentId: ahmed._id, tutorId: tutor._id, dayOfWeek: 1, startTime: '20:00' })
   await ClassSlot.create({ studentId: ahmed._id, tutorId: tutor2._id, dayOfWeek: 2, startTime: '20:00' })
   r = await http('GET', '/portal/classroom/config', { user: sUser })
@@ -217,6 +218,8 @@ try {
   ok(r.status === 403, 'another student cannot join this class')
   r = await http('POST', `/portal/classroom/sessions/${sAway._id}/join`, { user: tUser })
   ok(r.status === 200, 'tutor can open a class for a student on leave (the student cannot)')
+  r = await http('POST', '/portal/classroom/sessions/not-a-class/join', { user: tUser })
+  ok(r.status === 400 && r.data.code === 'bad_id', 'a malformed class id → 400, not a server error', r)
 
   const tJoin = await http('POST', `/portal/classroom/sessions/${sNow._id}/join`, { user: tUser })
   ok(tJoin.status === 200 && tJoin.data.url === 'wss://video.smoke.test', 'tutor joins: server url returned', tJoin.data)
@@ -284,6 +287,8 @@ try {
     ok(r.status === 200 && r.data.waiting.length === 0, 'the student does not see the waiting list')
     r = await http('GET', '/portal/classroom/live', { user: qcm })
     ok(r.data.rows.find(x => x.sessionId === String(sLink._id))?.state === 'waiting_admit', 'board: student in the waiting room with the tutor there → waiting_admit, not live')
+    r = await http('POST', '/classroom/room/chat', { bearer: lJoin.data.token, body: { text: 'hello?' } })
+    ok(r.status === 403 && r.data.code === 'waiting', 'a student still in the waiting room cannot post in the class chat', r)
     r = await http('POST', '/classroom/room/admit', { bearer: lJoin.data.token, body: { identity: `student:${omar._id}` } })
     ok(r.status === 403, 'a student cannot admit')
     r = await http('POST', '/classroom/room/admit', { bearer: t.data.token, body: { identity: `student:${omar._id}` } })
@@ -291,6 +296,8 @@ try {
     ok(r.status === 200 && up && up[2] === `student:${omar._id}` && up[3].permission.canPublish === true, 'tutor admits → rights granted on the media server', up)
     r = await http('GET', '/classroom/room/state', { bearer: t.data.token })
     ok(r.data.waiting.length === 0, 'nobody waiting now')
+    const om = (await ClassCall.findOne({ roomName: linkRoom }).lean()).participants.find(p => p.identity === `student:${omar._id}`)
+    ok(om.intervals[0].waiting === true && om.intervals[0].admittedAt, 'the waiting-room visit records when they were let in', om.intervals)
     r = await http('POST', '/classroom/room/chat', { bearer: lJoin.data.token, body: { text: 'my number is 0300 1234567 call me' } })
     ok(r.status === 200 && !r.data.text.includes('1234567') && r.data.masked === true, 'chat: a phone number is hidden on the way', r.data)
     const sent = lkCalls('sendData').at(-1)
@@ -320,9 +327,14 @@ try {
   lk.present.set(lateTutor.data.room, [`tutor:${tutor._id}`, `student:${sara._id}`])
   lk.present.set(linkRoom, [`tutor:${tutor._id}`, `student:${omar._id}`])
 
+  const zUser = await mkUser('Zain Raza', 'student', { linkedStudentId: zain._id })
+  await Student.updateOne({ _id: zain._id }, { $set: { userId: zUser._id } })
   await runClassroomJobs()
   sess = await ClassSession.findById(sMissed._id).lean()
   ok(sess.status === 'missed' && sess.attendance === 'no_show', 'student never joined by 15 min → missed', sess)
+  ok(await Notification.countDocuments({ userId: zUser._id, type: 'session_missed' }) === 0, 'the student is not told "you missed it" while the class is still open to them')
+  r = await http('GET', '/portal/classroom/mine', { user: zUser })
+  ok(r.data.sessions?.[0]?.sessionId === String(sMissed._id), "a classroom-missed class is still on the student account's own list (rejoinable)", r.data)
   let call = await ClassCall.findOne({ sessionId: sMissed._id }).lean()
   ok(call.attendance.outcome === 'missed' && call.alerts.some(a => a.kind === 'student_absent'), 'call records the outcome and an alert')
   ok(await Notification.countDocuments({ userId: tUser._id, type: 'session_missed' }) === 1, 'tutor notified of the missed class')
@@ -344,6 +356,8 @@ try {
   await hook('participant_joined', missedJoin.data.room, `student:${zain._id}`)
   sess = await ClassSession.findById(sMissed._id).lean()
   ok(sess.status === 'started' && sess.attendance === 'late' && !sess.notes && !sess.missedBy, 'Zain turns up after all → back to started, late', sess)
+  call = await ClassCall.findOne({ sessionId: sMissed._id }).lean()
+  ok(call.alerts.find(a => a.kind === 'student_absent')?.resolvedAt, '…and "student did not join" is resolved on the board')
 
   // A rollout-only student with no class on right now is kept off the old Meet link.
   await ClassSlot.create({ studentId: zain._id, tutorId: tutor._id, dayOfWeek: 3, startTime: '21:00' })
@@ -511,7 +525,7 @@ try {
   let acked = (await ClassCall.findById(call._id).lean()).alerts.find(a => String(a._id) === alert.id)
   ok(acked.acks.length === 2 && String(acked.ackBy) === String(admin._id), 'two acknowledgements, one each (a double click adds none); the first is kept in ackBy', acked.acks)
 
-  const qListen = await http('POST', `/portal/classroom/sessions/${aiSession._id}/join`, { user: qcm, body: { mode: 'listen' } })
+  let qListen = await http('POST', `/portal/classroom/sessions/${aiSession._id}/join`, { user: qcm, body: { mode: 'listen' } })
   ok(qListen.data.monitor?.idleMinutes === 30, 'a listener is told the idle limit')
   ok(!aj.data.monitor, 'the tutor is not')
   await hook('participant_joined', aj.data.room, `obs:${qcm._id}`)
@@ -522,6 +536,12 @@ try {
   const qp = call.participants.find(p => p.identity === `obs:${qcm._id}`)
   ok(r.status === 200 && qp.intervals.at(-1).leftAt && qp.intervals.at(-1).leftReason === 'idle', 'idle listener: time closed, marked idle', qp)
   ok(lkCalls('removeParticipant').some(x => x[1] === aj.data.room && x[2] === `obs:${qcm._id}`), '…and taken out of the room')
+  r = await http('POST', '/classroom/room/point', { bearer: qListen.data.token, body: { verseKey: '2:61', position: 4 } })
+  ok(r.status === 401 && r.data.code === 'signed_out', 'after the idle sign-out the old token is refused in the room (no point-outs)', r)
+  qListen = await http('POST', `/portal/classroom/sessions/${aiSession._id}/join`, { user: qcm, body: { mode: 'listen' } })
+  await hook('participant_joined', aj.data.room, `obs:${qcm._id}`)
+  r = await http('GET', '/classroom/room/state', { bearer: qListen.data.token })
+  ok(qListen.status === 200 && r.status === 200, 'joining again gives a token that works')
 
   console.log('\nTalk to teacher (B4)')
   ok(qListen.data.features.whisper === true, 'the listener is told they can talk to the teacher')
@@ -573,6 +593,120 @@ try {
   ok(r.status === 403, 'a tutor has no QC report')
   r = await http('POST', `/portal/classroom/calls/${call._id}/summary`, { user: admin })
   ok(r.status === 200 && ['skipped', 'failed', 'ready'].includes(r.data.summary?.status), 'summary: handled without crashing (2 lines → skipped)', r.data)
+
+  console.log('\nAudit fixes (Dec 2026)')
+  // A listener who listened hidden, then joins visibly: each visit keeps its own way in.
+  await hook('participant_left', aj.data.room, `obs:${qcm._id}`)
+  const qVis = await http('POST', `/portal/classroom/sessions/${aiSession._id}/join`, { user: qcm, body: { mode: 'visible' } })
+  await hook('participant_joined', aj.data.room, `obs:${qcm._id}`)
+  let ac = await ClassCall.findOne({ roomName: aj.data.room }).lean()
+  const qp2 = ac.participants.find(p => p.identity === `obs:${qcm._id}`)
+  ok(qVis.data.hidden === false && qp2.hidden === false && qp2.intervals.at(-1).hidden === false && qp2.intervals[0].hidden === true, 'hidden visits stay hidden, the visible one is visible', qp2.intervals)
+  r = await http('GET', `/portal/classroom/calls/${ac._id}`, { user: tUser })
+  const seenByTutor = r.data.participants.find(p => p.identity === `obs:${qcm._id}`)
+  ok(r.status === 200 && seenByTutor && seenByTutor.intervals.length === 1 && seenByTutor.intervals[0].hidden === false, "the tutor's report shows only the visible visit", seenByTutor)
+  r = await http('GET', `/portal/classroom/calls/${ac._id}`, { user: admin })
+  ok(r.data.participants.find(p => p.identity === `obs:${qcm._id}`).intervals.length === qp2.intervals.length, 'monitors see every visit')
+  await ClassCall.updateOne({ roomName: aj.data.room }, { $set: { 'participants.$[p].intervals': [
+    { joinedAt: new Date(Date.now() - 30 * 60_000), leftAt: new Date(Date.now() - 20 * 60_000), hidden: true },
+    { joinedAt: new Date(Date.now() - 10 * 60_000), hidden: false },
+  ] } }, { arrayFilters: [{ 'p.identity': `obs:${qcm._id}` }] })
+  r = await http('GET', '/portal/classroom/qc-activity', { user: admin })
+  const qa2 = r.data.rows.find(x => x.userId === String(qcm._id))
+  ok(qa2.hiddenMinutes >= 10 && qa2.visibleMinutes >= 10, 'QC minutes split per visit, not by the last way in', qa2)
+
+  // A tutor cannot send a supervisor away; another supervisor can (below).
+  r = await http('POST', '/classroom/room/remove', { bearer: aj.data.token, body: { identity: `obs:${qcm._id}` } })
+  ok(r.status === 403, 'the tutor cannot remove a supervisor', r)
+
+  // Minutes count from admission: a link student never let in attended 0 minutes.
+  const lina = await mkStudent('HID508', 'Lina Noor')
+  await StudentClassLink.create({ student: lina._id, studentName: lina.name, rollNo: 'HID508', token: 'hid508', url: 'https://meet.google.com/lina-link' })
+  const sLina = await mkSession(lina, -3)
+  const linaT = await http('POST', `/portal/classroom/sessions/${sLina._id}/join`, { user: tUser })
+  const linaJ = await http('POST', '/class-links/student/hid508/classroom/join')
+  ok(linaJ.data.lobby === true, '(Lina waits in the waiting room)')
+  await hook('participant_joined', linaT.data.room, `tutor:${tutor._id}`)
+  await hook('participant_joined', linaT.data.room, `student:${lina._id}`)
+  await ClassCall.updateOne({ roomName: linaT.data.room }, { $set: { 'participants.$[].intervals.$[].joinedAt': new Date(Date.now() - 5 * 60_000) } })
+  await hook('room_finished', linaT.data.room)
+  ac = await ClassCall.findOne({ roomName: linaT.data.room }).lean()
+  ok(ac.attendance.studentMinutes === 0 && ac.attendance.tutorMinutes >= 4, "never admitted → 0 minutes in class (the tutor's still count)", ac.attendance)
+  ok(!(await ClassSession.findById(sLina._id).lean()).computedDuration, '…and no class duration from the waiting room')
+  ok(minutesPresent(admittedIntervals([{ joinedAt: new Date(0), leftAt: new Date(10 * 60_000), waiting: true, admittedAt: new Date(4 * 60_000) }, { joinedAt: new Date(20 * 60_000), leftAt: new Date(25 * 60_000) }])) === 11, 'admitted after 4 min of a 10-min visit + a 5-min visit = 11 min')
+
+  // Back-to-back classes: the student link goes to the one on now.
+  const bea = await mkStudent('HID509', 'Bea Saleem')
+  const beaUser = await mkUser('Bea Saleem', 'student', { linkedStudentId: bea._id })
+  await StudentClassLink.create({ student: bea._id, studentName: bea.name, rollNo: 'HID509', token: 'hid509', url: 'https://meet.google.com/bea-link' })
+  const sBeaPrev = await mkSession(bea, -32)
+  const sBeaNow = await mkSession(bea, -2)
+  r = await http('GET', '/class-links/student/hid509/classroom')
+  ok(r.data.sessionId === String(sBeaNow._id), 'back-to-back: the link page picks the class on now, not the one that just ended', [r.data.sessionId, String(sBeaPrev._id)])
+  r = await http('GET', '/portal/classroom/mine', { user: beaUser })
+  ok(r.data.sessions?.[0]?.sessionId === String(sBeaNow._id), 'back-to-back: My Classes lists the class on now first')
+
+  // A Meet class on now is never interrupted by a classroom class later on.
+  const dua = await mkStudent('HID510', 'Dua Fatima')
+  await StudentClassLink.create({ student: dua._id, studentName: dua.name, rollNo: 'HID510', token: 'hid510', url: 'https://meet.google.com/dua-link' })
+  await mkSession(dua, -2, tutor2)
+  const sDuaLater = await mkSession(dua, 40)
+  r = await http('GET', '/class-links/student/hid510/classroom')
+  ok(r.data.available === false, 'Meet class on now → the link page is not sent to the later classroom class', r.data)
+  await ClassSession.updateMany({ studentId: dua._id, tutorId: tutor2._id }, { $set: { status: 'completed' } })
+  r = await http('GET', '/class-links/student/hid510/classroom')
+  ok(r.data.available === true && r.data.sessionId === String(sDuaLater._id), '…once the Meet class is over, the classroom class is next', r.data)
+
+  // A class a person marked missed by hand is not reopened by a late arrival.
+  const sHand = await mkSession(bea, -20)
+  const handT = await http('POST', `/portal/classroom/sessions/${sHand._id}/join`, { user: tUser })
+  await hook('participant_joined', handT.data.room, `tutor:${tutor._id}`)
+  await ClassSession.updateOne({ _id: sHand._id }, { $set: { status: 'missed', missedBy: 'tutor', missedReason: 'student_absent', attendance: 'no_show' } })
+  await ClassCall.updateOne({ roomName: handT.data.room }, { $set: { 'attendance.outcome': 'missed' } })
+  await hook('participant_joined', handT.data.room, `student:${bea._id}`)
+  ok((await ClassSession.findById(sHand._id).lean()).status === 'missed', 'missed by hand stays missed when the student turns up')
+
+  // The student hears "you missed it" when the room closes, once.
+  const gul = await mkStudent('HID511', 'Gul Bano')
+  const gulUser = await mkUser('Gul Bano', 'student', { linkedStudentId: gul._id })
+  await Student.updateOne({ _id: gul._id }, { $set: { userId: gulUser._id } })
+  const sGul = await mkSession(gul, -20)
+  const gulT = await http('POST', `/portal/classroom/sessions/${sGul._id}/join`, { user: tUser })
+  await hook('participant_joined', gulT.data.room, `tutor:${tutor._id}`)
+  lk.present.set(gulT.data.room, [`tutor:${tutor._id}`])
+  await runClassroomJobs()
+  ok((await ClassSession.findById(sGul._id).lean()).status === 'missed', '(Gul never came → missed)')
+  ok(await Notification.countDocuments({ userId: gulUser._id, type: 'session_missed' }) === 0, 'not told while the class is open')
+  await hook('room_finished', gulT.data.room)
+  await hook('room_started', gulT.data.room)
+  await hook('room_finished', gulT.data.room)
+  ok(await Notification.countDocuments({ userId: gulUser._id, type: 'session_missed' }) === 1, 'told once the room has closed — and only once')
+
+  // Board: a tutor's two-second reconnect is not "the student waiting 20 min".
+  const hanaRoom = hJoin.data.room
+  await http('POST', `/portal/classroom/sessions/${sWaiting._id}/join`, { user: tUser })
+  await hook('participant_joined', hanaRoom, `tutor:${tutor._id}`)
+  await hook('participant_left', hanaRoom, `tutor:${tutor._id}`)
+  r = await http('GET', '/portal/classroom/live', { user: admin })
+  let hRow = r.data.rows.find(x => x.sessionId === String(sWaiting._id))
+  ok(hRow.studentWaitingSince === null, 'the tutor dropped out a moment ago → not counted as waiting yet', hRow)
+  // Hana in for 20 min; the tutor came at -6 and left at -2.
+  const leftAt = new Date(Date.now() - 2 * 60_000)
+  await ClassCall.updateOne({ roomName: hanaRoom }, { $set: { 'participants.$[p].intervals.$[i].joinedAt': new Date(Date.now() - 20 * 60_000) } }, { arrayFilters: [{ 'p.kind': 'student' }, { 'i.leftAt': { $exists: false } }] })
+  await ClassCall.updateOne({ roomName: hanaRoom }, { $set: { 'participants.$[p].intervals.$[i].leftAt': leftAt, 'participants.$[p].intervals.$[i].joinedAt': new Date(Date.now() - 6 * 60_000) } }, { arrayFilters: [{ 'p.kind': 'tutor' }, { 'i.leftAt': { $exists: true } }] })
+  r = await http('GET', '/portal/classroom/live', { user: admin })
+  hRow = r.data.rows.find(x => x.sessionId === String(sWaiting._id))
+  ok(hRow.tutorLeft === true && Math.abs(new Date(hRow.studentWaitingSince) - leftAt) < 2000, 'gone 2 min → waiting counted from when the tutor left, marked "tutor left"', hRow)
+
+  // Schedule lists say which classes are in the classroom (for the apps).
+  const tagged = await tagClassroomSessions([{ tutorId: { _id: tutor._id } }, { tutorId: tutor2._id }], { studentId: omar._id })
+  ok(tagged[0].classroom === true && tagged[0].classroomJoinPath === '/my-class/hid503' && !tagged[1].classroom, "schedule rows: classroom flag + the student's /my-class path; Meet rows untouched", tagged)
+
+  // Removal ends the token's say in the room.
+  r = await http('POST', '/classroom/room/remove', { bearer: vis.data.token, body: { identity: `obs:${qcm._id}` } })
+  ok(r.status === 200, 'another supervisor can remove a listener')
+  r = await http('GET', '/classroom/room/state', { bearer: qVis.data.token })
+  ok(r.status === 401 && r.data.code === 'signed_out', "a removed participant's token stops working in the room")
 
   r = await http('POST', '/classroom/room/end', { bearer: aj.data.token })
   call = await ClassCall.findOne({ roomName: aj.data.room }).lean()

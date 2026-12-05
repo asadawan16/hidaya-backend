@@ -34,6 +34,18 @@ export function lastWorkingDay(year, month, holidays = []) {
 }
 
 /**
+ * Why a day can't be the test day: 'bad_date' (not a real date), 'sunday',
+ * 'holiday' (in Lesson settings) — or '' when it can.
+ */
+export function offDayReason(iso, holidays = []) {
+  // '2026-02-30' rolls over to 2 March and '…-32' is no date at all.
+  if (!isDay(iso) || Number.isNaN(Date.parse(`${iso}T00:00:00Z`)) || addDays(iso, 0) !== iso) return 'bad_date'
+  if (weekdayOf(iso) === 0) return 'sunday'
+  if ((holidays || []).includes(iso)) return 'holiday'
+  return ''
+}
+
+/**
  * 'HH:MM' → minutes into the shift. A shift runs 8 PM → 7 AM, labelled by the
  * day it starts, so a 1 AM class comes AFTER a 9 PM one: times before the
  * 7 AM wrap count from the next midnight.
@@ -108,10 +120,12 @@ export function assignTesters(rows, tutors) {
 
 /**
  * Why a hand-picked test tutor can't take a row — or '' when they can.
- * `busy` = that tutor's own classes; `tests` = their other tests that day.
+ * `busy` = that tutor's own classes; `tests` = their other tests that day;
+ * `onLeave` = approved leave that day.
  */
-export function clashFor(row, tutorId, { busy = [], tests = [] } = {}) {
+export function clashFor(row, tutorId, { busy = [], tests = [], onLeave = false } = {}) {
   if (String(tutorId) === String(row.regularTutorId)) return 'own_tutor'
+  if (onLeave) return 'on_leave'
   const span = rangeOf(row.start, row.end)
   if (!span) return ''
   if (busy.some(b => overlaps(b, span))) return 'teaching'
@@ -121,6 +135,8 @@ export function clashFor(row, tutorId, { busy = [], tests = [] } = {}) {
 
 /** The shift-day a session belongs to: a class before 7 AM is the previous day's. */
 export function shiftDayOfSession(dateStr, scheduledStart) {
-  const [h] = String(scheduledStart || '').split(':').map(Number)
+  // No start time = no shift to move into (Number('') would read as midnight).
+  const m = /^(\d{1,2}):\d{2}/.exec(String(scheduledStart || ''))
+  const h = m ? Number(m[1]) : NaN
   return Number.isFinite(h) && h < SHIFT_WRAP_HOUR ? addDays(dateStr, -1) : String(dateStr).slice(0, 10)
 }

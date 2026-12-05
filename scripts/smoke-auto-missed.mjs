@@ -162,6 +162,8 @@ try {
   ok(bc.missedBy === 'classroom' && bc.missedReason === 'student_absent', 'the classroom-marked class is not re-marked')
 
   ok(await Notification.countDocuments({ userId: uA._id, type: 'session_missed' }) === 1, 'tutor A gets one note for both of their classes')
+  const noteA = await Notification.findOne({ userId: uA._id, type: 'session_missed' }).lean()
+  ok(/did not join/.test(noteA?.body || '') && /never started/.test(noteA?.body || ''), 'the note says which were never started and which the tutor did not join', noteA?.body)
   ok(await Notification.countDocuments({ userId: uB._id, type: 'session_missed' }) === 0, 'no note for a class during leave')
   ok(await Notification.countDocuments({ userId: coord._id, type: 'session_missed' }) === 1, 'the coordinator gets one summary note')
   ok(await Notification.countDocuments({ userId: stUser._id, type: 'session_missed' }) === 0, 'the student is not told they missed a never-started class')
@@ -217,6 +219,12 @@ try {
   const m7After = await get(m7)
   ok(m7After.missedReason === 'tutor_absent' && m7After.attendance === '', 'oversight can say a class was the tutor\'s absence', `${r.status} ${JSON.stringify(m7After).slice(0, 120)}`)
   ok(st?.missedStreak?.count === 2, 're-labelling shortens the streak', JSON.stringify(st?.missedStreak))
+  // The tutor re-marks one of the student's absences as their own: the streak and the risk move back too.
+  const riskBefore = (await StudentLessonState.findOne({ studentId: s3._id }).lean())?.risk?.computedAt
+  r = await call(uA, 'POST', `/schedule/sessions/${m6._id}/missed`, { reason: 'tutor_absent' })
+  st = await StudentLessonState.findOne({ studentId: s3._id }).lean()
+  ok(r.status === 200 && st?.missedStreak?.count === 1, "re-marking a student absence as the tutor's shortens the streak", JSON.stringify(st?.missedStreak))
+  ok(st?.risk?.computedAt && (!riskBefore || new Date(st.risk.computedAt) > new Date(riskBefore)), '…and needs attention is worked out again')
 
   console.log('\nAttendance leaves excused misses out')
   r = await call(stUser, 'GET', '/schedule/my-attendance')

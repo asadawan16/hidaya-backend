@@ -11,7 +11,7 @@ import { emitToLiveBoard, emitToAll } from '../config/socket.js'
 import { SHIFT_WRAP_HOUR } from '../utils/shiftWindow.js'
 import { DST_SHIFT_MINUTES, shiftSlotTime, shiftSessionTime } from '../utils/dstShift.js'
 import ClassCall from '../models/ClassCall.js'
-import { prepareLesson, afterLessonSaved, LessonError } from '../services/lessonFlow.js'
+import { prepareLesson, afterLessonSaved, lessonFields, lessonRemoved, LessonError } from '../services/lessonFlow.js'
 import { refreshRisk } from '../services/studentRisk.js'
 import { markMissed, refreshMissedStreak, CLEAR_MISSED, MISSED_REASONS, isStudentFault } from '../utils/sessionMissed.js'
 import { flagNewSessions } from '../services/testDay.js'
@@ -537,6 +537,18 @@ export async function getSlotBoard(req, res) {
 
 // ─── ClassSession ───
 
+// Classes held in the video classroom carry `classroom: true` (and a student's
+// /my-class path), so the apps open the classroom instead of the meeting link.
+// Loaded lazily: the classroom service imports this file.
+async function tagClassroom(records, req) {
+  try {
+    const { tagClassroomSessions } = await import('../services/classroom.js')
+    await tagClassroomSessions(records, { studentId: isStudentAccount(req) ? req.user.linkedStudentId : undefined })
+  } catch (err) {
+    console.error('[schedule] classroom tag failed:', err.message)
+  }
+}
+
 export async function listSessions(req, res) {
   try {
     const pg = Math.max(1, parseInt(req.query.page, 10) || 1)
@@ -606,6 +618,7 @@ export async function listSessions(req, res) {
       nextSessions.forEach(s => { s.dayOffset = 1 })
 
       const combined = records.concat(nextSessions)
+      await tagClassroom(combined, req)
       return res.json({ records: combined, total: combined.length, page: 1, pages: 1 })
     }
 
@@ -622,6 +635,7 @@ export async function listSessions(req, res) {
       .limit(lim)
       .lean()
 
+    await tagClassroom(records, req)
     res.json({ records, total, page: safePage, pages })
   } catch (err) {
     console.error('List sessions error:', err)
@@ -696,6 +710,27 @@ export async function completeSession(req, res) {
     // Structured (Phase 2) lessons are checked and counted before anything changes.
     const prepared = lesson && lesson.items?.length > 0 ? await prepareLesson(lesson, { userId: req.user?._id }) : null
     if (prepared && !prepared.items.length) return res.status(400).json({ error: 'Add what was read in this class' })
+
+    // A form that says it left attendance alone (attendanceTouched: false) never
+    // overwrites what is already recorded — e.g. the classroom's on-time / late,
+    // which the tutor's form only knew as it was when they joined.
+    const keepAttendance = attendanceTouched === false && session.attendance
+    // "Did not come" with nothing read is a missed class, not a completed one
+    // (any form, the mobile app included). A class that already has a lesson
+    // keeps the old path, so its lesson is never orphaned.
+    const saysNoShow = (keepAttendance ? session.attendance : attendance) === 'no_show'
+    if (saysNoShow && !prepared?.items.length && !session.lessonEntryId) {
+      const LessonEntry = (await import('../models/LessonEntry.js')).default
+      if (!(await LessonEntry.exists({ sessionId: session._id }))) {
+        const updated = await markMissed(session, {
+          reason: 'student_absent',
+          by: await isOwnTutor(req, session) ? 'tutor' : 'oversight',
+          ...(notes ? { notes } : {}),
+        })
+        emitToLiveBoard('live_board_changed', { action: 'missed', sessionId: session._id })
+        return res.json(updated)
+      }
+    }
     if (typeof lessonChoice === 'string' && lessonChoice.trim()) session.lessonChoice = lessonChoice.trim().slice(0, 40)
 
     // Logging a lesson for a class that is already completed keeps its first
@@ -703,10 +738,6 @@ export async function completeSession(req, res) {
     if (session.status !== 'completed' || !session.autoEndedAt) session.autoEndedAt = new Date()
     session.status = 'completed'
     session.set(CLEAR_MISSED)
-    // A form that says it left attendance alone (attendanceTouched: false) never
-    // overwrites what is already recorded — e.g. the classroom's on-time / late,
-    // which the tutor's form only knew as it was when they joined.
-    const keepAttendance = attendanceTouched === false && session.attendance
     if (attendance && !keepAttendance) session.attendance = attendance
     if (notes) session.notes = notes
 
@@ -737,7 +768,7 @@ export async function completeSession(req, res) {
       let entry = session.lessonEntryId ? await LessonEntry.findById(session.lessonEntryId) : null
       if (!entry) entry = await LessonEntry.findOne({ sessionId: session._id }).sort({ createdAt: 1 })
       if (entry) {
-        entry.set(fields)
+        entry.set(lessonFields(fields))
         await entry.save()
       } else {
         entry = await LessonEntry.create({ sessionId: session._id, ...fields })
@@ -794,7 +825,13 @@ export async function getSession(req, res) {
     } else if (!(await canActOnSession(req, { tutorId: session.tutorId?._id }))) {
       return res.status(404).json({ error: 'Session not found' })
     }
-    res.json(session)
+    // The lesson already logged for this class, so the runner opens on it
+    // instead of a blank lesson that would replace it.
+    const LessonEntry = (await import('../models/LessonEntry.js')).default
+    const lesson = (session.lessonEntryId ? await LessonEntry.findById(session.lessonEntryId).lean() : null)
+      || await LessonEntry.findOne({ sessionId: session._id }).sort({ createdAt: 1 }).lean()
+    await tagClassroom([session], req)
+    res.json({ ...session, lesson: lesson || null })
   } catch (err) {
     console.error('Get session error:', err)
     res.status(500).json({ error: 'Server error' })
@@ -846,9 +883,10 @@ export async function resetSession(req, res) {
     }
 
     // Drop the lesson entry created at completion so the reset leaves no orphan.
+    let removed = null
     if (session.lessonEntryId) {
       const LessonEntry = (await import('../models/LessonEntry.js')).default
-      await LessonEntry.deleteOne({ _id: session.lessonEntryId })
+      removed = await LessonEntry.findOneAndDelete({ _id: session.lessonEntryId }).lean()
       session.lessonEntryId = undefined
     }
 
@@ -861,6 +899,9 @@ export async function resetSession(req, res) {
     session.autoEndedAt = undefined
     await session.save()
     if (prevStatus === 'missed' || prevStatus === 'completed') await refreshMissedStreak(session.studentId)
+    // Its revise items, class count and continue-from go with the lesson; then needs attention.
+    if (removed) await lessonRemoved(removed)
+    else if (prevStatus === 'missed' || prevStatus === 'completed') await refreshRisk(session.studentId)
 
     emitToLiveBoard('live_board_changed', { action: 'reset', sessionId: session._id })
 
@@ -919,7 +960,11 @@ export async function updateSessionStatus(req, res) {
       if (attendance === undefined) session.attendance = session.missedReason === 'student_absent' ? 'no_show' : ''
     }
     await session.save()
-    if (prevStatus !== session.status || prevStatus === 'missed') await refreshMissedStreak(session.studentId)
+    if (prevStatus !== session.status || prevStatus === 'missed') {
+      await refreshMissedStreak(session.studentId)
+      // Needs attention counts the student's absences too.
+      await refreshRisk(session.studentId)
+    }
 
     emitToLiveBoard('live_board_changed', { action: 'status_edit', sessionId: session._id })
 
@@ -1046,6 +1091,7 @@ export async function getMyLiveSessions(req, res) {
       .sort({ tutorStartedAt: -1 })
       .lean()
 
+    await tagClassroom(sessions, req)
     res.json(sessions)
   } catch (err) {
     console.error('My live sessions error:', err)

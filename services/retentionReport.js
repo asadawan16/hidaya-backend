@@ -14,6 +14,8 @@ const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/
 const monthStart = (ym) => Date.parse(`${ym}-01T00:00:00+05:00`)
 const nextMonth = (ym) => { const [y, m] = ym.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}` }
 const pktMonth = (d) => new Date(new Date(d).getTime() + 5 * 3600_000).toISOString().slice(0, 7)
+const pktDay = (d) => new Date(new Date(d).getTime() + 5 * 3600_000).toISOString().slice(0, 10)
+const IMPORTED = /^Imported from Students Data\.xlsx/i
 
 export function monthRange(query = {}, now = new Date()) {
   const cur = pktMonth(now)
@@ -37,15 +39,24 @@ export async function retentionReport(query = {}) {
   const months = monthRange(query)
   const [students, history] = await Promise.all([
     Student.find().select('joiningDate createdAt referredBy referredByStudent status').lean(),
-    StudentStatusHistory.find().select('studentId status effectiveDate createdAt reasonCode').sort({ effectiveDate: 1, createdAt: 1 }).lean(),
+    StudentStatusHistory.find().select('studentId status effectiveDate createdAt reasonCode comment').sort({ effectiveDate: 1, createdAt: 1 }).lean(),
   ])
+  const joinedAt = (s) => new Date(s.joiningDate || s.createdAt).getTime()
+  const joinDay = new Map(students.map(s => [String(s._id), pktDay(joinedAt(s))]))
   const byStudent = new Map()
+  const unknownDate = new Set()
   for (const h of history) {
     const k = String(h.studentId)
     if (!byStudent.has(k)) byStudent.set(k, [])
-    byStudent.get(k).push({ at: new Date(h.effectiveDate || h.createdAt).getTime(), status: h.status, reason: h.reasonCode || 'unknown' })
+    const at = new Date(h.effectiveDate || h.createdAt).getTime()
+    // The spreadsheet import wrote "left" rows dated on the JOINING date, so
+    // they would show as joined-and-left in the same month. Such a row means
+    // "left, date not known": the status still applies, but it isn't counted
+    // as a leaver in any month (nor in kept %) — `leftDateUnknown` instead.
+    const dateUnknown = h.status === 'left' && (IMPORTED.test(h.comment || '') || pktDay(at) === joinDay.get(k))
+    if (dateUnknown) unknownDate.add(k)
+    byStudent.get(k).push({ at, status: h.status, reason: h.reasonCode || 'unknown', dateUnknown })
   }
-  const joinedAt = (s) => new Date(s.joiningDate || s.createdAt).getTime()
   const statusAt = (s, t) => {
     if (joinedAt(s) >= t) return null // not here yet
     let st = 'active'
@@ -67,7 +78,7 @@ export async function retentionReport(query = {}) {
       let prev = startSt ?? 'active'
       for (const e of byStudent.get(String(s._id)) || []) {
         if (e.at >= b) break
-        if (e.at >= a && e.status === 'left' && prev !== 'left') {
+        if (e.at >= a && e.status === 'left' && prev !== 'left' && !e.dateUnknown) {
           left++
           leftByReason[e.reason] = (leftByReason[e.reason] || 0) + 1
         }
@@ -78,7 +89,8 @@ export async function retentionReport(query = {}) {
     return { month: ym, activeAtStart, joins, left, leftByReason, retention }
   })
 
-  const totals = { joins: 0, left: 0, leftByReason: {} }
+  // Students whose (current or past) leaving has no real date.
+  const totals = { joins: 0, left: 0, leftByReason: {}, leftDateUnknown: unknownDate.size }
   for (const r of rows) {
     totals.joins += r.joins
     totals.left += r.left

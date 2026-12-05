@@ -2,7 +2,12 @@
 //
 // Covers:
 //   • the public careers form: required fields, the bot trap, no duplicate card
-//     for someone who applies twice, "new application" note to hiring managers
+//     for someone who applies twice (same email, or the same phone however it
+//     is written) — a repeat only fills empty fields and notes what differs,
+//     "new application" note to hiring managers
+//   • plain 400s for an empty name, a bad interview date, a blank mark
+//   • a rejected card: its test login is switched off, it can't be hired, and
+//     reopening it switches the login back on
 //   • the board: open cards + counts, stuck cards, search, who can read / manage
 //   • moving stages (history kept), rejecting with a reason, no moving a hired card
 //   • test marks; the English-test login (candidate role = English Coach only)
@@ -81,7 +86,14 @@ try {
   ok(await Notification.countDocuments({ type: 'hiring_new', userId: coord._id }) === 0, 'readers are not')
   r = await call(null, 'POST', '/public/careers', { name: 'Ayesha Noor', email: 'ayesha@example.com', city: 'Lahore' })
   ok(r.status === 201 && await TutorApplication.countDocuments({ email: 'ayesha@example.com' }) === 1, 'applying again makes no second card')
+  r = await call(null, 'POST', '/public/careers', { name: 'Hijacker', email: 'ayesha@example.com', about: 'Replaced', country: 'Pakistan' })
+  a1 = await TutorApplication.findOne({ email: 'ayesha@example.com' }).lean()
+  ok(r.status === 201 && a1.name === 'Ayesha Noor' && a1.about === 'Hafiza, 4 years teaching', 'a repeat never overwrites what the card says', JSON.stringify({ n: a1.name, a: a1.about }))
+  ok(a1.country === 'Pakistan' && /Applied again on \d{4}-\d{2}-\d{2} with different details: name "Hijacker"; about "Replaced"/.test(a1.notes), 'it fills only empty fields and lists what differs in the notes', a1.notes)
   await call(null, 'POST', '/public/careers', { name: 'Bilal Ahmed', phone: '03211234567', subjects: ['hifz'] })
+  r = await call(null, 'POST', '/public/careers', { name: 'Bilal Ahmed', phone: '+92 321-1234567', city: 'Multan' })
+  const bilals = await TutorApplication.find({ name: 'Bilal Ahmed' }).lean()
+  ok(r.status === 201 && bilals.length === 1 && bilals[0].city === 'Multan' && bilals[0].phone === '03211234567', 'the same phone written another way is the same applicant', JSON.stringify(bilals.map(b => b.phone)))
 
   console.log('\nThe board')
   r = await call(coord, 'GET', '/portal/hiring')
@@ -106,6 +118,17 @@ try {
   ok(r.status === 200 && r.data.testResults[0].score === 88, 'a recitation mark')
   r = await call(admin, 'POST', `/portal/hiring/${a1._id}/tests`, { kind: 'recitation', score: 120 })
   ok(r.status === 400, 'marks are 0–100')
+  r = await call(admin, 'POST', `/portal/hiring/${a1._id}/tests`, { kind: 'recitation', score: '' })
+  ok(r.status === 400 && /0 to 100/.test(r.data.error), 'a blank mark is refused, not saved as 0', JSON.stringify(r.data))
+  r = await call(admin, 'PATCH', `/portal/hiring/${a1._id}`, { name: '' })
+  ok(r.status === 400 && /name/i.test(r.data.error), 'an empty name is a plain 400', JSON.stringify(r.data))
+  r = await call(admin, 'PATCH', `/portal/hiring/${a1._id}`, { interview: { at: 'not a date' } })
+  ok(r.status === 400 && /interview date/.test(r.data.error), 'a bad interview date is a plain 400', JSON.stringify(r.data))
+  r = await call(admin, 'PATCH', `/portal/hiring/${a1._id}`, { email: 'nope' })
+  ok(r.status === 400, 'a bad email is refused')
+  r = await call(admin, 'PATCH', `/portal/hiring/${a1._id}`, { city: 'Lahore Cantt', subjects: ['nazra', 'tajweed', 'qaida'], experienceYears: 5 })
+  ok(r.status === 200 && r.data.city === 'Lahore Cantt' && r.data.subjects.length === 3 && r.data.experienceYears === 5 && r.data.name === 'Ayesha Noor', 'details can be edited')
+  r = await call(admin, 'PATCH', `/portal/hiring/${a1._id}`, { experienceYears: 4 })
   r = await call(admin, 'GET', `/portal/hiring/${a1._id}`)
   ok(r.data.stageHistory.length === 2 && r.data.stageHistory[1].stage === 'interview' && r.data.stageHistory[1].note === 'Strong CV' && r.data.stageHistory[1].by === 'admin', 'the history says who moved it and why', JSON.stringify(r.data.stageHistory))
 
@@ -142,8 +165,18 @@ try {
 
   r = await call(null, 'POST', '/public/careers', { name: 'Late Applicant', email: 'late@example.com' })
   const a3 = await TutorApplication.findOne({ name: 'Late Applicant' })
+  r = await call(admin, 'POST', `/portal/hiring/${a3._id}/candidate-account`)
+  ok(r.status === 201, 'a test login for the late applicant')
+  const lateUser = () => User.findOne({ email: 'late@example.com' }).lean()
   r = await call(admin, 'POST', `/portal/hiring/${a3._id}/stage`, { stage: 'rejected', rejectedReason: 'No Hifz' })
   ok(r.status === 200 && r.data.stage === 'rejected' && r.data.rejectedReason === 'No Hifz' && r.data.stuck === false, 'rejected with a reason, never stuck')
+  ok((await lateUser()).status === 'suspended', 'rejecting switches off their English test login')
+  r = await call(admin, 'POST', `/portal/hiring/${a3._id}/hire`)
+  ok(r.status === 409 && /reopen/i.test(r.data.error), 'a rejected applicant can\'t be hired')
+  r = await call(admin, 'POST', `/portal/hiring/${a3._id}/stage`, { stage: 'test' })
+  ok(r.status === 200 && r.data.stage === 'test' && r.data.rejectedReason === '' && (await lateUser()).status === 'active', 'reopening moves it back and switches the login on')
+  r = await call(admin, 'POST', `/portal/hiring/${a3._id}/stage`, { stage: 'rejected', rejectedReason: 'No Hifz' })
+  ok(r.status === 200 && (await lateUser()).status === 'suspended', 'rejected again')
   r = await call(admin, 'GET', '/portal/hiring')
   ok(r.data.records.length === 0 && r.data.counts.hired === 2 && r.data.counts.rejected === 1, 'the open board is empty; counts keep the closed ones')
 

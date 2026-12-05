@@ -111,7 +111,11 @@ export async function markMissed(session, { reason = 'student_absent', by, auto 
   if (onlyFrom?.length) filter.status = { $in: onlyFrom }
   const update = { $set }
   if (Object.keys($unset).length) update.$unset = $unset
-  const updated = await ClassSession.findOneAndUpdate(filter, update, { new: true })
+  // The class as it was, so a re-labelled one (student absent → tutor absent,
+  // or a held class now missed) moves the streak and the risk back too.
+  const before = await ClassSession.findOneAndUpdate(filter, update, { new: false }).lean()
+  if (!before) return null
+  const updated = await ClassSession.findById(before._id)
   if (!updated) return null
 
   if (notify) {
@@ -127,7 +131,7 @@ export async function markMissed(session, { reason = 'student_absent', by, auto 
     }
   }
 
-  if (isStudentFault(reason)) {
+  if (isStudentFault(reason) || ['missed', 'completed'].includes(before.status)) {
     await refreshMissedStreak(updated.studentId)
     // Needs attention counts absences (loaded lazily: the risk service imports this file).
     const { refreshRisk } = await import('../services/studentRisk.js')

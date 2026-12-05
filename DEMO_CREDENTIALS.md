@@ -1,7 +1,7 @@
 # Hidaya Portal — Demo Credentials
 
 > All accounts use password: `Demo@123`
-> Generated: 2026-07-20
+> Generated: 2026-12-05
 
 ## Admin & Staff Accounts
 
@@ -57,8 +57,8 @@
 - **15** student accounts
 - **40** total students (30 active)
 - **10** tutors
-- **516** class sessions
-- **354** lesson entries
+- **528** class sessions
+- **352** lesson entries
 - **112** curriculum items
-- **15** salary increments
+- **16** salary increments
 - **20** certificates

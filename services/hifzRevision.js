@@ -3,8 +3,11 @@ import RevisionItem from '../models/RevisionItem.js'
 import PermanentLesson from '../models/PermanentLesson.js'
 import CurriculumItem from '../models/CurriculumItem.js'
 import LessonSettings from '../models/LessonSettings.js'
+import StudentLessonState from '../models/StudentLessonState.js'
+import ClassSession from '../models/ClassSession.js'
 import { currentShiftDate } from '../controllers/portalScheduleController.js'
 import { surahFromLabel, surahName } from '../utils/surahLabels.js'
+import { shiftDayOfSession } from '../utils/testDay.js'
 import {
   DEFAULT_LADDER, applyGrade, newItem, override as overrideItem, overdueDays, isDue, revisionDebt, gradeOf, addDays,
 } from '../utils/hifzLadder.js'
@@ -40,10 +43,22 @@ async function hifzItemMap() {
 }
 export function resetHifzCache() { hifzCache = null }
 
-/** Copy a student's approved Hifz surahs in once, due over the coming week. */
+const markSeeded = (sid) => StudentLessonState.updateOne(
+  { studentId: sid }, { $setOnInsert: { studentId: sid }, $set: { hifzSeededAt: new Date() } }, { upsert: true },
+).catch(err => { if (err?.code !== 11000) throw err })
+
+/**
+ * Copy a student's approved Hifz surahs in ONCE, due over the coming week.
+ * "Once" is recorded on StudentLessonState.hifzSeededAt, so a teacher who
+ * removes the last surah doesn't get the whole history copied back in on the
+ * next open. A student who already has items (from before the flag) is just
+ * marked; one with nothing to copy yet stays unmarked so a later open retries.
+ */
 export async function ensureRevisionItems(studentId) {
   const sid = new mongoose.Types.ObjectId(String(studentId))
-  if (await RevisionItem.exists({ studentId: sid })) return 0
+  const state = await StudentLessonState.findOne({ studentId: sid }).select('hifzSeededAt').lean()
+  if (state?.hifzSeededAt) return 0
+  if (await RevisionItem.exists({ studentId: sid })) { await markSeeded(sid); return 0 }
   const map = await hifzItemMap()
   const ids = [...map.entries()].filter(([, n]) => n).map(([id]) => new mongoose.Types.ObjectId(id))
   if (!ids.length) return 0
@@ -58,10 +73,14 @@ export async function ensureRevisionItems(studentId) {
   const t = today()
   const docs = [...bySurah.entries()].map(([n, when], k) => ({
     studentId: sid, unit: 'surah', n, rung: 0, strength: 0.7, source: 'seed',
-    lastHeard: when ? dayOf(when) : undefined,
+    // The approval date, never later than today; due is spread over the coming
+    // week so nobody starts overdue (and "back to the ladder" never goes back
+    // before today — utils/hifzLadder.js#override).
+    lastHeard: when ? [dayOf(when), t].sort()[0] : undefined,
     due: addDays(t, k % 7), // spread over a week
   }))
   try { await RevisionItem.insertMany(docs, { ordered: false }) } catch (err) { if (err?.code !== 11000 && !err?.writeErrors) throw err }
+  await markSeeded(sid)
   return docs.length
 }
 
@@ -122,6 +141,25 @@ async function heardIn(entry) {
 }
 
 /**
+ * The shift-day a lesson belongs to — the same day as `currentShiftDate()`.
+ * `entry.date` is the calendar day the class physically fell on, so a 01:00
+ * class is stored on the next day; it belongs to the previous evening's shift
+ * (before SHIFT_WRAP_HOUR). Never later than today.
+ */
+async function shiftDayOf(entry) {
+  const t = today()
+  if (!entry.date) return t
+  let start = entry.classStart || ''
+  if (!start && entry.sessionId) {
+    const s = await ClassSession.findById(entry.sessionId?._id || entry.sessionId).select('scheduledStart').lean()
+    start = s?.scheduledStart || ''
+  }
+  // Only a real 'HH:MM' moves the day ('' would read as midnight).
+  const day = /^\d{1,2}:\d{2}/.test(start) ? shiftDayOfSession(dayOf(entry.date), start) : dayOf(entry.date)
+  return day > t ? t : day
+}
+
+/**
  * Move the surahs a saved lesson revised on the ladder. A surah not on the
  * ladder yet joins it. Re-logging the same lesson doesn't step it twice.
  */
@@ -131,7 +169,7 @@ export async function hearRevision(entry) {
     if (!heard.size) return 0
     await ensureRevisionItems(entry.studentId)
     const ladder = await ladderOf()
-    const day = entry.date ? dayOf(entry.date) : today()
+    const day = await shiftDayOf(entry)
     let moved = 0
     for (const [n, grade] of heard) {
       if (!['weak', 'pass', 'strong'].includes(grade)) continue

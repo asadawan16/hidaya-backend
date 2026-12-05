@@ -186,7 +186,9 @@ app.use('/api/public', rl(60))
 app.use('/api/classroom', rl(1200))
 app.use('/api/portal/auth/forgot-password', rl(10))
 app.use('/api/portal/auth/reset-password', rl(20))
-app.use('/api/portal/auth', rl(100))
+// Sign-in attempts only. GET /me is already authenticated and runs on every
+// page load — capping it per IP signed a whole office (one shared IP) out.
+app.use(['/api/portal/auth/login', '/api/portal/auth/mfa'], rl(100))
 
 // Routes
 app.use('/api/auth', authRoutes)

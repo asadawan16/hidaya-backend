@@ -30,7 +30,7 @@ export function parseRange(query = {}) {
 }
 
 const dayOf = (d) => new Date(d).toISOString().slice(0, 10)
-const isRevision = (entry, item) => Boolean(item.repeat) || entry.kind === 'revision' || item.portion === 'sabqi' || item.portion === 'manzil'
+const isRevision = (entry, item) => Boolean(item.repeat) || Boolean(item.fromRevise) || entry.kind === 'revision' || item.portion === 'sabqi' || item.portion === 'manzil'
 
 function pagesOf(item) {
   const from = item.ref?.pageFrom ?? item.fromPage
@@ -154,13 +154,14 @@ export async function quranForecast(studentId, { today = new Date() } = {}) {
   const [state, entries, held] = await Promise.all([
     StudentLessonState.findOne({ studentId: sid }).select('quran targetKhatmDate').lean(),
     LessonEntry.find({ studentId: sid, schemaVersion: 2, 'items.ref.kind': 'quran', date: { $gte: since } })
-      .select('date items.ref.kind items.words items.repeat').lean(),
+      .select('date kind items.ref.kind items.words items.repeat items.portion items.fromRevise').lean(),
     ClassSession.find({ studentId: sid, status: 'completed', date: { $gte: new Date(today.getTime() - (WINDOW_DAYS + 1) * 86400_000) } })
       .select('date').lean(),
   ])
   const lessons = entries.map(e => ({
     date: e.date,
-    words: (e.items || []).filter(it => it.ref?.kind === 'quran' && !it.repeat).reduce((n, it) => n + (Number(it.words) || 0), 0),
+    // New words only: repeats, Hifz sabqi / manzil, revise items and revision lessons aren't pace.
+    words: (e.items || []).filter(it => it.ref?.kind === 'quran' && !isRevision(e, it)).reduce((n, it) => n + (Number(it.words) || 0), 0),
   }))
   // In para 30 and never read before it → reading Juz Amma first (paras 1–29 still to come).
   const inAmma = state?.quran?.surah >= 78

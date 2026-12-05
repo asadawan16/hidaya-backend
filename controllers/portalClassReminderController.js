@@ -268,7 +268,15 @@ async function buildParams(settings, session, win) {
   }
   if (needs.has('class_link')) {
     const page = await StudentClassLink.findOne({ student: student._id, isActive: true }).select('token').lean()
-    values.class_link = page?.token ? `${linkBase()}/my-class/${page.token}` : (session.slotId?.meetLink || '')
+    // A class held in the portal classroom: its old meeting link is out of date,
+    // so with no /my-class page the family gets the portal's My Classes instead.
+    let fallback = session.slotId?.meetLink || ''
+    if (!page?.token) {
+      const { loadState, tutorInRollout } = await import('../services/classroom.js')
+      const state = await loadState()
+      if (state.on && tutorInRollout(state.settings, session.tutorId?._id || session.tutorId)) fallback = `${linkBase()}/portal/my-classes`
+    }
+    values.class_link = page?.token ? `${linkBase()}/my-class/${page.token}` : fallback
   }
 
   const params = []

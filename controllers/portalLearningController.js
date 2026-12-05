@@ -194,7 +194,8 @@ export async function submitPractice(req, res) {
   try {
     const mode = req.body?.mode === 'timed' ? 'timed' : 'practice'
     const answers = Array.isArray(req.body?.answers) ? req.body.answers.slice(0, 30) : []
-    const ids = answers.map(a => a?.wordId).filter(isId)
+    // One entry per word: a repeated word can't pad the round.
+    const ids = [...new Set(answers.map(a => a?.wordId).filter(isId).map(String))]
     if (!ids.length) return res.status(400).json({ error: 'No answers' })
     const found = await LearningWord.find({ _id: { $in: ids } }).lean()
     const byId = new Map(found.map(w => [String(w._id), w]))
@@ -387,7 +388,16 @@ export async function startPublicTest(req, res) {
         { new: true },
       )
       if (!claimed) return res.status(409).json({ error: 'You have used all your tries for this test.', code: 'used' })
-      attempt = await LearningAttempt.create({ studentId: t.studentId, testId: t._id, mode: 'test', status: 'started', startedAt: new Date(), total: t.wordIds.length })
+      try {
+        attempt = await LearningAttempt.create({ studentId: t.studentId, testId: t._id, mode: 'test', status: 'started', startedAt: new Date(), total: t.wordIds.length })
+      } catch (err) {
+        // Start tapped twice at once: one open try per test (unique index) —
+        // give the try back and resume the one that won.
+        if (err?.code !== 11000) throw err
+        await LearningTest.updateOne({ _id: t._id }, { $inc: { attemptsUsed: -1 } })
+        attempt = await LearningAttempt.findOne({ testId: t._id, status: 'started' })
+        if (!attempt) throw err
+      }
     }
     const found = await LearningWord.find({ _id: { $in: t.wordIds } }).lean()
     const byId = new Map(found.map(w => [String(w._id), w]))
@@ -426,11 +436,19 @@ export async function finishPublicTest(req, res) {
     )
     if (!attempt) {
       const done = await LearningAttempt.findOne({ _id: req.body.attemptId, testId: t._id }).lean()
-      if (done?.status === 'finished') return res.json(attemptView(done))
+      if (done?.status === 'finished' && done.score != null) return res.json(attemptView(done))
+      if (done?.status === 'finished') return res.status(409).json({ error: 'Your answers are being marked — one moment.', code: 'marking' })
       return res.status(404).json({ error: 'Start the test first' })
     }
     const answers = Array.isArray(req.body?.answers) ? req.body.answers.slice(0, 30) : []
-    const finished = await finishAttempt(attempt, t, answers)
+    let finished
+    try {
+      finished = await finishAttempt(attempt, t, answers)
+    } catch (err) {
+      // Marking failed after the claim: reopen the try so the hand-in can be sent again.
+      await LearningAttempt.updateOne({ _id: attempt._id, score: null }, { $set: { status: 'started' }, $unset: { finishedAt: 1 } })
+      throw err
+    }
     res.json(attemptView(finished.toObject()))
   } catch (err) { fail(res, err, 'Finish learning test') }
 }
