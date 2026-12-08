@@ -58,6 +58,12 @@ const studentLessonStateSchema = new mongoose.Schema({
     computedAt: { type: Date },
     // When the tutors were told it crossed the line; cleared when it drops back.
     alertedAt: { type: Date },
+    // The office's last "Notify tutor" (Phase 2 A6): when, and who pressed it.
+    lastNudge: {
+      at: { type: Date },
+      by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      byName: { type: String, default: '' },
+    },
   },
 
   // A target date to finish the Quran, for the forecast (A7).

@@ -204,8 +204,9 @@ export async function refreshMissedStreak(studentId) {
       payload: { studentId: String(studentId), count },
     }
     await notifyRoles(settings.missed?.notifyRoles?.length ? settings.missed.notifyRoles : ['coordinator', 'qci', 'qcm'], note)
+    // Tutors don't contact families themselves; the office does.
     const tu = await tutorUserId(lastTutorId)
-    if (tu) await createNotification({ userId: tu, ...note })
+    if (tu) await createNotification({ userId: tu, ...note, body: `${who} has missed ${count} classes in a row. The office has been told and will contact the family.` })
     return { count, alerted: true }
   } catch (err) {
     console.error('[missed-streak]', err.message)

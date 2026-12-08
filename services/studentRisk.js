@@ -142,7 +142,7 @@ export async function refreshRisk(studentId, { notify = true } = {}) {
  * Students at or over the threshold, highest first, limited to `scope`
  * (null = everyone). Left students never appear.
  */
-export async function attentionList(scope, { limit = 200, min = ATTENTION_THRESHOLD } = {}) {
+export async function attentionList(scope, { limit = 200, min = ATTENTION_THRESHOLD, withTutors = false } = {}) {
   if (Array.isArray(scope) && !scope.length) return []
   const q = { 'risk.score': { $gte: min } }
   if (Array.isArray(scope)) q.studentId = { $in: scope.map(oid) }
@@ -151,9 +151,9 @@ export async function attentionList(scope, { limit = 200, min = ATTENTION_THRESH
   const students = await Student.find({ _id: { $in: rows.map(r => r.studentId) }, status: { $ne: 'left' } })
     .select('name rollNo status').lean()
   const byId = new Map(students.map(s => [String(s._id), s]))
-  return rows
-    .filter(r => byId.has(String(r.studentId)))
-    .slice(0, limit)
+  const kept = rows.filter(r => byId.has(String(r.studentId))).slice(0, limit)
+  const tutorsBy = withTutors ? await tutorsForStudents(kept.map(r => r.studentId)) : null
+  return kept
     .map(r => ({
       student: byId.get(String(r.studentId)),
       score: r.risk.score,
@@ -162,7 +162,81 @@ export async function attentionList(scope, { limit = 200, min = ATTENTION_THRESH
       signals: r.risk.signals || [],
       computedAt: r.risk.computedAt,
       missedStreak: r.missedStreak?.count || 0,
+      ...(tutorsBy ? {
+        tutors: tutorsBy.get(String(r.studentId)) || [],
+        lastNudge: r.risk.lastNudge?.at ? { at: r.risk.lastNudge.at, byName: r.risk.lastNudge.byName || '' } : null,
+      } : {}),
     }))
+}
+
+/**
+ * Each student's current tutors (same rule as tutorsOf), named, and whether
+ * the tutor has a portal login a nudge could reach. One query per model.
+ */
+async function tutorsForStudents(studentIds) {
+  const ids = studentIds.map(oid)
+  const [a, s] = await Promise.all([
+    Assignment.find({ studentId: { $in: ids }, endDate: null }).select('studentId tutorId').lean(),
+    ClassSlot.find({ studentId: { $in: ids }, active: true }).select('studentId tutorId').lean(),
+  ])
+  const pairs = new Map()
+  for (const x of [...a, ...s]) {
+    if (!x.tutorId) continue
+    const k = String(x.studentId)
+    if (!pairs.has(k)) pairs.set(k, new Set())
+    pairs.get(k).add(String(x.tutorId))
+  }
+  const tutorIds = [...new Set([...pairs.values()].flatMap(set => [...set]))]
+  const [profiles, users] = await Promise.all([
+    TutorProfile.find({ _id: { $in: tutorIds } }).select('name tutorId').lean(),
+    User.find({ linkedTutorId: { $in: tutorIds }, status: 'active' }).select('linkedTutorId').lean(),
+  ])
+  const withLogin = new Set(users.map(u => String(u.linkedTutorId)))
+  const prof = new Map(profiles.map(p => [String(p._id), p]))
+  const out = new Map()
+  for (const [sid, set] of pairs) {
+    out.set(sid, [...set].filter(t => prof.has(t)).map(t => ({
+      _id: t, name: prof.get(t).name, code: prof.get(t).tutorId || '', hasLogin: withLogin.has(t),
+    })))
+  }
+  return out
+}
+
+/**
+ * "Notify tutor" (Phase 2 A6): the office asks the student's current tutors
+ * to look at them. Each tutor's login gets an `attention_nudge` notification,
+ * which also opens a pop-up on their screen. Returns who was told.
+ */
+export async function nudgeTutors(studentId, by, { note = '' } = {}) {
+  const student = await Student.findById(studentId).select('name rollNo status').lean()
+  if (!student || student.status === 'left') return { error: 'not_found' }
+  const state = await StudentLessonState.findOne({ studentId }).select('risk').lean()
+  const tutorIds = await tutorsOf(studentId)
+  const [users, profiles] = await Promise.all([
+    User.find({ linkedTutorId: { $in: tutorIds }, status: 'active' }).select('_id linkedTutorId').lean(),
+    TutorProfile.find({ _id: { $in: tutorIds } }).select('name').lean(),
+  ])
+  if (!users.length) return { error: tutorIds.length ? 'no_login' : 'no_tutor' }
+  const reason = state?.risk?.reason || ''
+  const signals = state?.risk?.signals || []
+  const byName = by?.displayName || by?.name || by?.email || 'The office'
+  const cleanNote = String(note || '').trim().slice(0, 300)
+  for (const u of users) {
+    await createNotification({
+      userId: u._id,
+      type: 'attention_nudge',
+      title: `Please look at ${student.name}'s lessons`,
+      body: [reason, cleanNote].filter(Boolean).join(' · ') || 'The office asked you to look at this student.',
+      payload: { studentId: String(studentId), studentName: student.name, rollNo: student.rollNo || '', reason, signals, note: cleanNote, byName, score: state?.risk?.score ?? null },
+    })
+  }
+  const at = new Date()
+  await StudentLessonState.updateOne({ studentId }, {
+    $set: { 'risk.lastNudge': { at, by: by?._id, byName } },
+    $setOnInsert: { studentId },
+  }, { upsert: true })
+  const told = new Set(users.map(u => String(u.linkedTutorId)))
+  return { sent: users.length, tutors: profiles.filter(p => told.has(String(p._id))).map(p => p.name), at }
 }
 
 let sweeping = false

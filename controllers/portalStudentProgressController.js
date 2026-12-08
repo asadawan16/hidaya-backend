@@ -18,7 +18,7 @@ import LessonEntry from '../models/LessonEntry.js'
 import StudentStatusHistory from '../models/StudentStatusHistory.js'
 import { assessmentBreakdown } from '../utils/assessmentScore.js'
 import { studentSummary, parseRange, quranForecast } from '../services/lessonSummary.js'
-import { attentionList, viewerStudentScope, studentsOfTutor, ATTENTION_THRESHOLD } from '../services/studentRisk.js'
+import { attentionList, viewerStudentScope, studentsOfTutor, nudgeTutors, ATTENTION_THRESHOLD } from '../services/studentRisk.js'
 
 // Build a short human summary of what was taught in a daily lesson entry.
 // Exported so the lesson-history endpoint (portalLessonController) shapes rows
@@ -570,9 +570,29 @@ export async function getAttention(req, res) {
     if (req.query.mine === '1' && scope === null) {
       scope = req.user?.linkedTutorId ? await studentsOfTutor(req.user.linkedTutorId) : []
     }
-    res.json({ threshold: ATTENTION_THRESHOLD, records: await attentionList(scope) })
+    // The office (everyone-scope) also gets each student's tutors and the last
+    // "Notify tutor", for the dashboard's Weak students today.
+    const records = await attentionList(scope, { withTutors: scope === null })
+    res.json({ threshold: ATTENTION_THRESHOLD, records })
   } catch (err) {
     console.error('Attention list error:', err)
+    res.status(500).json({ error: 'Server error' })
+  }
+}
+
+// POST /portal/student-progress/:id/notify-tutor { note? } — the office asks
+// the student's tutors to look at them: a notification plus a pop-up (A6).
+export async function notifyTutorAboutStudent(req, res) {
+  try {
+    const studentId = req.params.id
+    if (!/^[a-f0-9]{24}$/i.test(String(studentId))) return res.status(404).json({ error: 'Student not found' })
+    const out = await nudgeTutors(studentId, req.user, { note: req.body?.note })
+    if (out.error === 'not_found') return res.status(404).json({ error: 'Student not found' })
+    if (out.error === 'no_tutor') return res.status(409).json({ error: 'This student has no tutor right now.', code: 'no_tutor' })
+    if (out.error === 'no_login') return res.status(409).json({ error: "This student's tutor has no portal login, so they can't be told here.", code: 'no_login' })
+    res.json(out)
+  } catch (err) {
+    console.error('Notify tutor error:', err)
     res.status(500).json({ error: 'Server error' })
   }
 }

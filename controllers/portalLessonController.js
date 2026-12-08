@@ -176,7 +176,7 @@ export async function getLesson(req, res) {
     const entry = await LessonEntry.findById(req.params.id)
       .populate('studentId', 'name rollNo')
       .populate('tutorId', 'name tutorId')
-      .populate('items.curriculumItemId', 'label track type')
+      .populate('items.curriculumItemId', 'label track type meta.contentRef meta.arabic')
       .lean()
 
     if (!entry) return res.status(404).json({ error: 'Lesson not found' })

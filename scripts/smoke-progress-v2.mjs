@@ -210,6 +210,31 @@ try {
   r = await call(stUser, 'GET', '/student-progress/attention')
   ok(r.status === 403, 'students are refused', String(r.status))
 
+  console.log('\nA6 Notify tutor — the office asks the tutor to look')
+  r = await call(admin, 'GET', '/student-progress/attention')
+  const two = r.data.records.find(x => x.student.name === 'Struggling Two')
+  ok(two?.tutors?.length === 1 && two.tutors[0].name === 'Tutor B' && two.tutors[0].hasLogin === true && two.lastNudge === null,
+    "the office's list names the tutor and has no nudge yet", JSON.stringify(two?.tutors))
+  r = await call(uB, 'GET', '/student-progress/attention')
+  ok(r.data.records.every(x => !('tutors' in x)), "a tutor's own list carries no tutor names")
+  r = await call(admin, 'POST', `/student-progress/${s2._id}/notify-tutor`, { note: 'Go slower this week' })
+  ok(r.status === 200 && r.data.sent === 1 && r.data.tutors[0] === 'Tutor B', 'Notify tutor tells Tutor B', JSON.stringify(r.data))
+  const nudge = await Notification.findOne({ userId: uB._id, type: 'attention_nudge' }).lean()
+  ok(nudge?.payload?.studentId === String(s2._id) && nudge.payload.note === 'Go slower this week' && nudge.payload.signals.length > 0 && nudge.payload.byName === 'admin',
+    'the notification carries the student, the reasons, the note and who sent it', JSON.stringify(nudge?.payload))
+  ok(await Notification.countDocuments({ userId: uA._id, type: 'attention_nudge' }) === 0, 'another tutor is not told')
+  r = await call(admin, 'GET', '/student-progress/attention')
+  ok(r.data.records.find(x => x.student.name === 'Struggling Two')?.lastNudge?.byName === 'admin', 'the list shows it was sent, and by whom')
+  r = await call(uB, 'POST', `/student-progress/${s2._id}/notify-tutor`, {})
+  ok(r.status === 403, "tutors can't send it", String(r.status))
+  r = await call(stUser, 'POST', `/student-progress/${s2._id}/notify-tutor`, {})
+  ok(r.status === 403, "students can't either", String(r.status))
+  const lone = await Student.create({ name: 'No Tutor', rollNo: 'HID-9', status: 'active' })
+  r = await call(admin, 'POST', `/student-progress/${lone._id}/notify-tutor`, {})
+  ok(r.status === 409 && r.data.code === 'no_tutor', 'a student with no tutor: says so', JSON.stringify(r.data))
+  r = await call(admin, 'POST', `/student-progress/${new mongoose.Types.ObjectId()}/notify-tutor`, {})
+  ok(r.status === 404, 'an unknown student is 404', String(r.status))
+
   console.log('\nA6 Reports')
   r = await call(admin, 'GET', '/reports/weak-students')
   const weak = r.data?.records || []
