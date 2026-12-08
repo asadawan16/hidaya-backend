@@ -181,7 +181,7 @@ try {
   ok(r.data.records.length === 0 && r.data.counts.hired === 2 && r.data.counts.rejected === 1, 'the open board is empty; counts keep the closed ones')
 
   console.log('\nThe daily note')
-  const stuck = await TutorApplication.create({ name: 'Waiting Long', stage: 'review', stageEnteredAt: new Date(Date.now() - 10 * DAY) })
+  const stuck = await TutorApplication.create({ name: 'Waiting Long', stage: 'review', stageEnteredAt: new Date(Date.parse('2026-12-02T06:00:00Z') - 10 * DAY) })
   ok(await runHiringReminders({ now: new Date('2026-12-02T02:00:00Z') }) === 0, 'not before 9 AM Pakistan time')
   const n1 = await runHiringReminders({ now: new Date('2026-12-02T06:00:00Z') })
   ok(n1 >= 1 && await Notification.countDocuments({ type: 'hiring_stuck', userId: admin._id }) === 1, 'after 9 AM the managers hear about it', String(n1))
