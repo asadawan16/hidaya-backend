@@ -179,6 +179,7 @@ export const EXCLUDED = [
   { model: 'WhatsappConnection', reason: 'holds the encrypted WhatsApp API token; reconnect from the portal' },
   { model: 'WhatsappChat', reason: 'chat-list summary derived from the WhatsApp messages; rebuilt automatically' },
   { model: 'DataExport', reason: 'the history of these exports' },
+  { model: 'PortalUiSettings', reason: 'look-and-feel default (the staff menu layout); set again from the portal header' },
   { model: 'Counter', reason: 'receipt-number high-water marks; restarted from the highest receipt number on restore' },
 ]
 
