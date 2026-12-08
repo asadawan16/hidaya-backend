@@ -5,7 +5,8 @@ import { LESSON_QUALITY } from '../models/LessonEntry.js'
 import { summarizeLesson } from '../controllers/portalStudentProgressController.js'
 import { isStudentFault, MISSED_REASONS } from '../utils/sessionMissed.js'
 import StudentLessonState from '../models/StudentLessonState.js'
-import { forecastKhatm, WINDOW_DAYS } from '../utils/lessonForecast.js'
+import { forecastKhatm, remainingWords, WINDOW_DAYS } from '../utils/lessonForecast.js'
+import { TOTAL_WORDS } from '../utils/quranIndex.js'
 
 /**
  * One student's lessons and classes over any range (Phase 2, A5) — the
@@ -154,7 +155,7 @@ export async function quranForecast(studentId, { today = new Date() } = {}) {
   const [state, entries, held] = await Promise.all([
     StudentLessonState.findOne({ studentId: sid }).select('quran targetKhatmDate').lean(),
     LessonEntry.find({ studentId: sid, schemaVersion: 2, 'items.ref.kind': 'quran', date: { $gte: since } })
-      .select('date kind items.ref.kind items.words items.repeat items.portion items.fromRevise').lean(),
+      .select('date kind items.ref.kind items.ref.surah items.ref.ayahFrom items.ref.surahTo items.ref.ayahTo items.words items.repeat items.portion items.fromRevise').lean(),
     ClassSession.find({ studentId: sid, status: 'completed', date: { $gte: new Date(today.getTime() - (WINDOW_DAYS + 1) * 86400_000) } })
       .select('date').lean(),
   ])
@@ -166,9 +167,27 @@ export async function quranForecast(studentId, { today = new Date() } = {}) {
   // In para 30 and never read before it → reading Juz Amma first (paras 1–29 still to come).
   const inAmma = state?.quran?.surah >= 78
   const ammaFirst = inAmma && !(await LessonEntry.exists({ studentId: sid, schemaVersion: 2, items: { $elemMatch: { 'ref.kind': 'quran', 'ref.surah': { $lt: 78 } } } }))
+  // The progress so far, for the chart: how much of the Quran was done after
+  // each new-reading lesson (from where its portion ended), never going back.
+  const percentAt = (surah, ayah) => Math.round(((TOTAL_WORDS - remainingWords(surah, ayah, { ammaFirst })) / TOTAL_WORDS) * 1000) / 10
+  const history = []
+  let best = 0
+  for (const e of [...entries].sort((a, b) => new Date(a.date) - new Date(b.date))) {
+    for (const it of e.items || []) {
+      if (it.ref?.kind !== 'quran' || isRevision(e, it) || !it.ref.surah) continue
+      const pct = percentAt(it.ref.surahTo || it.ref.surah, it.ref.ayahTo || it.ref.ayahFrom)
+      if (pct < best) continue
+      best = pct
+      const day = new Date(e.date).toISOString().slice(0, 10)
+      const last = history[history.length - 1]
+      if (last && last.date === day) last.percent = pct
+      else history.push({ date: day, percent: pct })
+    }
+  }
   return {
     ...forecastKhatm({ position: state?.quran, lessons, classDates: held.map(c => c.date), target: state?.targetKhatmDate, ammaFirst, today }),
     ammaFirst,
     targetKhatmDate: state?.targetKhatmDate || null,
+    history: history.slice(-120),
   }
 }
