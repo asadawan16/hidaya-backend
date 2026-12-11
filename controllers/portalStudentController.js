@@ -198,6 +198,7 @@ export async function createStudent(req, res) {
     }
     // Added straight in as "left" (an old student entered late) still needs a reason (D4).
     const leftOnCreate = data.status === 'left'
+    if (leftOnCreate && !('leftReason' in data)) data.leftReason = 'unknown' // a form from before D4 never sends the field
     if (leftOnCreate && !LEAVING_REASON_KEYS.includes(data.leftReason)) {
       return res.status(400).json({ error: 'Pick why the student left', code: 'reason_required' })
     }
@@ -327,6 +328,7 @@ export async function updateStudent(req, res) {
 
     // Setting a student to "left" needs a reason (D4) — checked before anything changes.
     const leaving = data.status === 'left' && oldStatus !== 'left'
+    if (leaving && !('leftReason' in data)) data.leftReason = 'unknown' // a form from before D4 never sends the field
     if (leaving && !LEAVING_REASON_KEYS.includes(data.leftReason)) {
       return res.status(400).json({ error: 'Pick why the student left', code: 'reason_required' })
     }
@@ -436,7 +438,9 @@ export async function deleteStudent(req, res) {
 
 export async function changeStudentStatus(req, res) {
   try {
-    const { status, comment, reasonCode, reasonNote } = req.body
+    const { status, comment, reasonNote } = req.body
+    // A form from before D4 never sends the field; one that sends it must pick a real reason.
+    const reasonCode = 'reasonCode' in req.body ? req.body.reasonCode : 'unknown'
     if (!status) return res.status(400).json({ error: 'Status is required' })
     if (!STUDENT_STATUSES.includes(status)) return res.status(400).json({ error: 'Unknown status', code: 'bad_status' })
 
