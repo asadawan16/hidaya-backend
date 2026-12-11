@@ -366,8 +366,8 @@ const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'S
 // Months are cut in Pakistan time: a card payment at 23:30 UTC on 30 Sep is an
 // October receipt for the academy.
 const REVENUE_TZ = '+05:00'
-const PK_OFFSET_MS = 5 * 3600 * 1000
-const monthIdx = (year, month) => year * 12 + (month - 1)
+export const PK_OFFSET_MS = 5 * 3600 * 1000
+export const monthIdx = (year, month) => year * 12 + (month - 1)
 const idxToYM = (i) => ({ year: Math.floor(i / 12), month: (i % 12) + 1 })
 const tzYear = (field) => ({ $year: { date: field, timezone: REVENUE_TZ } })
 const tzMonth = (field) => ({ $month: { date: field, timezone: REVENUE_TZ } })
@@ -389,7 +389,7 @@ const blankMonth = () => ({
   expenseByCategory: {}, // category → { pkr, count }
 })
 
-async function loadRevenueLedger() {
+export async function loadRevenueLedger() {
   const [manualAgg, gatewayAgg, expenseAgg, salaryAgg] = await Promise.all([
     // A FeePayment that wraps a gateway Payment (linkedPaymentId) is the same
     // money already counted on the gateway side — skip it or it counts twice.

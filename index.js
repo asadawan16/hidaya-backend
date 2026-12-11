@@ -33,6 +33,7 @@ import portalScheduleRoutes from './routes/portalScheduleRoutes.js'
 import portalAttendanceRoutes from './routes/portalAttendanceRoutes.js'
 import portalLessonRoutes from './routes/portalLessonRoutes.js'
 import portalUiSettingsRoutes from './routes/portalUiSettingsRoutes.js'
+import portalPulseRoutes from './routes/portalPulseRoutes.js'
 import portalLearningRoutes from './routes/portalLearningRoutes.js'
 import publicLearningRoutes from './routes/publicLearningRoutes.js'
 import portalHiringRoutes from './routes/portalHiringRoutes.js'
@@ -229,6 +230,7 @@ app.use('/api/portal/schedule', portalScheduleRoutes)
 app.use('/api/portal/attendance', portalAttendanceRoutes)
 app.use('/api/portal/lessons', portalLessonRoutes)
 app.use('/api/portal/ui-settings', portalUiSettingsRoutes)
+app.use('/api/portal/pulse', portalPulseRoutes)
 app.use('/api/portal/learning', portalLearningRoutes)
 app.use('/api/portal/hiring', portalHiringRoutes)
 app.use('/api/portal/test-day', portalTestDayRoutes)
