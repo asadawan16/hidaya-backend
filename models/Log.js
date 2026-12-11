@@ -4,7 +4,7 @@ const logSchema = new mongoose.Schema({
   level: { type: String, enum: ['info', 'warning', 'error'], default: 'info' },
   category: {
     type: String,
-    enum: ['auth', 'payment', 'enrollment', 'payment_link', 'student', 'discount_code', 'blog', 'subscriber', 'system', 'portal', 'user_management', 'role_management', 'mfa'],
+    enum: ['auth', 'payment', 'enrollment', 'payment_link', 'student', 'discount_code', 'blog', 'subscriber', 'system', 'portal', 'user_management', 'role_management', 'mfa', 'classroom'],
     required: true,
   },
   action: { type: String, required: true },

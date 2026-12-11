@@ -34,11 +34,11 @@ const fail = (res, err, where) => {
 }
 
 /** Scenarios and scripts as the editors need them (disabled ones too). */
-const pickable = (scenarios) => scenarios.map(s => ({
+export const pickable = (scenarios) => scenarios.map(s => ({
   key: s.key, title: s.title, group: groupOf(s), kind: isScripted(s) ? 'script' : 'conversation',
 }))
 
-function levelsView(levels, scenarios) {
+export function levelsView(levels, scenarios) {
   const byKey = new Map(scenarios.map(s => [s.key, s]))
   return levels.map((l, i) => ({
     id: l._id,

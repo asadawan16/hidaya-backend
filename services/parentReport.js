@@ -76,7 +76,7 @@ export function fallbackBody(data, lang = 'en') {
   const total = (c.held || 0) + (c.missed || 0)
   const name = firstName(data.studentName)
   const good = goodLessons(data.quality)
-  const weak = data.quality?.not_good || 0
+  const weak = (data.quality?.not_good || 0) + (data.quality?.not_learnt || 0)
   const bestTest = (data.tests || []).filter(t => t.score != null).sort((a, b) => b.score - a.score)[0]
   if (lang === 'ur') {
     const [mName, yr] = String(data.month || '').split(' ')
@@ -184,7 +184,7 @@ export function reportFigures(data = {}) {
   for (const t of texts) for (const n of numbersIn(t)) known.add(keyOf(n))
   // "X of Y": only the pairs the month really has.
   const pairs = new Set([[held, held + missed], [held, held + missed + excused], [missed, held + missed], [missed, held + missed + excused],
-    [goodLessons(q), data.lessons], [q.not_good || 0, data.lessons]].map(([a, b]) => `${a}/${b}`))
+    [goodLessons(q), data.lessons], [(q.not_good || 0) + (q.not_learnt || 0), data.lessons]].map(([a, b]) => `${a}/${b}`))
   return { known, pairs }
 }
 

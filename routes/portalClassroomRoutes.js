@@ -1,9 +1,9 @@
 import { Router } from 'express'
-import { portalAuth, requirePermission } from '../middleware/portalAuth.js'
+import { portalAuth, requirePermission, requireAnyPermission } from '../middleware/portalAuth.js'
 import { denyStudentAccounts } from '../middleware/studentScope.js'
 import {
   getConfig, getMine, join, getLive, listCalls, getCall, regenerateSummary, ackAlert, endCall,
-  getSettings, updateSettings, studentCalls, qcActivity, qcMembers,
+  getSettings, updateSettings, studentCalls, qcActivity, qcMembers, updateMeetBackup,
 } from '../controllers/portalClassroomController.js'
 
 // The video classroom, portal side. Joining is open to any signed-in user but
@@ -29,5 +29,7 @@ router.get('/qc-activity', requirePermission('classroom.monitor'), denyStudentAc
 router.get('/qc-members', denyStudentAccounts, qcMembers)
 router.get('/settings', requirePermission('classroom.manage'), denyStudentAccounts, getSettings)
 router.put('/settings', requirePermission('classroom.manage'), denyStudentAccounts, updateSettings)
+// The Google Meet backup switch (Class Links page): either permission is enough.
+router.put('/meet-backup', requireAnyPermission('classroom.manage', 'class_link.manage'), denyStudentAccounts, updateMeetBackup)
 
 export default router

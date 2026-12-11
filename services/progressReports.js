@@ -48,7 +48,7 @@ export async function weakStudentsReport(scope, { filter } = {}) {
         $group: {
           _id: '$studentId',
           lessons: { $sum: 1 },
-          notGood: { $sum: { $cond: [{ $eq: ['$quality', 'not_good'] }, 1, 0] } },
+          notGood: { $sum: { $cond: [{ $in: ['$quality', ['not_good', 'not_learnt']] }, 1, 0] } },
           normal: { $sum: { $cond: [{ $eq: ['$quality', 'normal'] }, 1, 0] } },
           goodOrBetter: { $sum: { $cond: [{ $in: ['$quality', ['good', 'excellent', 'superb']] }, 1, 0] } },
           mistakes: { $sum: '$mistakes' },

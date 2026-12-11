@@ -42,7 +42,12 @@ const mistakeSchema = new mongoose.Schema({
   by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 }, { _id: true })
 
-export const LESSON_QUALITY = ['not_good', 'normal', 'good', 'excellent', 'superb']
+// Weakest first: "weakest part" and "Good or better" read the order.
+// not_learnt (Dec 2026): the student could not read it at all.
+export const LESSON_QUALITY = ['not_learnt', 'not_good', 'normal', 'good', 'excellent', 'superb']
+// A portion graded this weak is read again in the next class.
+export const WEAK_QUALITY = ['not_learnt', 'not_good']
+export const LESSON_SUBJECTS = ['qaida', 'nazra', 'hifz']
 
 const lessonItemSchema = new mongoose.Schema({
   // Required for the classic rows; a structured row (`ref`) may stand alone.
@@ -73,6 +78,10 @@ const lessonItemSchema = new mongoose.Schema({
   quality: { type: String, enum: [...LESSON_QUALITY, ''], default: '' },
   repeat: { type: Boolean },                    // server: this portion was read before
   fromRevise: { type: Boolean },                // added back from "Still to revise" (revision, not new)
+  // Dec 2026: which reading subject this portion belongs to (its own
+  // continue-from and lesson setup), and the tutor's "Repeat next class".
+  subject: { type: String, enum: ['', ...LESSON_SUBJECTS] },
+  repeatNext: { type: Boolean },
   mistakes: { type: [mistakeSchema], default: undefined },
 }, { _id: true })
 
@@ -129,6 +138,12 @@ const lessonEntrySchema = new mongoose.Schema({
   // Hifz revision heard in this class (D2): surah + the ladder's grade.
   hifzRevision: {
     type: [{ _id: false, n: { type: Number, min: 1, max: 114 }, grade: { type: String, enum: ['weak', 'pass', 'strong'] } }],
+    default: undefined,
+  },
+  // Older lessons read again in this class (Dec 2026): the portion ladder's
+  // key and the grade, plus `recent` for one of the last three lessons.
+  portionRevision: {
+    type: [{ _id: false, key: { type: String, trim: true }, grade: { type: String, enum: ['weak', 'pass', 'strong'] }, recent: { type: Boolean } }],
     default: undefined,
   },
 }, { timestamps: true })

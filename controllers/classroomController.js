@@ -144,6 +144,8 @@ export async function studentLinkJoin(req, res) {
     const link = await findLink(req.params.token)
     if (!link || !link.isActive) return res.status(404).json({ error: 'This class link is not active', code: 'not_found' })
     const state = await loadState()
+    // Google Meet backup on: the page goes back to the class's Meet link.
+    if (state.settings?.meetBackup?.on) return res.status(409).json({ error: 'Classes are using Google Meet for now', code: 'not_in_rollout', meetBackup: true, fallbackUrl: link.url || '' })
     const next = await currentClassroomSessionFor(link.student, state)
     if (!next) return res.status(409).json({ error: 'There is no class in the classroom right now', code: 'no_class' })
     if (!next.open) return res.status(409).json({ error: 'The classroom opens a few minutes before your class', code: 'not_open_yet', opensAt: next.opensAt, startsAt: next.startsAt })

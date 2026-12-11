@@ -4,6 +4,7 @@ import { denyStudentAccounts } from '../middleware/studentScope.js'
 import {
   listApplications, getApplication, createApplication, updateApplication, moveStage, addTestResult,
   presignDocument, attachDocument, documentUrl, removeDocument, createCandidateAccount, hire,
+  getTrainingSettings, saveTrainingSettings,
 } from '../controllers/portalHiringController.js'
 
 // Tutor hiring pipeline (Phase 2 D6) — see controllers/portalHiringController.js.
@@ -12,6 +13,9 @@ router.use(portalAuth, denyStudentAccounts)
 
 router.get('/', requirePermission('hiring.read'), listApplications)
 router.post('/', requirePermission('hiring.manage'), createApplication)
+// What the Training stage asks of a candidate (before /:id)
+router.get('/training-settings', requirePermission('hiring.read'), getTrainingSettings)
+router.put('/training-settings', requirePermission('hiring.manage'), saveTrainingSettings)
 router.get('/:id', requirePermission('hiring.read'), getApplication)
 router.patch('/:id', requirePermission('hiring.manage'), updateApplication)
 router.post('/:id/stage', requirePermission('hiring.manage'), moveStage)

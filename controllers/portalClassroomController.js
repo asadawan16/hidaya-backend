@@ -11,6 +11,7 @@ import { entitledCatalog, entitledFeatures, livekitConfigured, aiSecret, VIDEO_P
 import {
   loadState, joinSession, tutorInRollout, sessionTimes, joinWindow, ClassroomError,
   generateSummary, finishCall, pingMonitors, msPresent, minutesPresent, usersWithPermission, rankForNow,
+  meetBackupOn, setMeetBackup,
 } from '../services/classroom.js'
 import * as livekit from '../services/livekit.js'
 import { isTesterFor } from '../services/testDay.js'
@@ -61,10 +62,17 @@ export async function getConfig(req, res) {
       features: state.features,
       videoQuality: s.videoQuality,
     }
+    out.meetBackup = await meetBackupView(s)
     if (req.user.linkedTutorId) out.inRollout = tutorInRollout(s, req.user.linkedTutorId)
-    // Staff lists decide per row; students never get the pilot list — only
-    // which of their OWN tutors teach in the classroom.
-    if (!isStudentAccount(req)) {
+    // Meet backup on: nobody teaches in the classroom, so every list, pop-up
+    // and Join button falls back to the class's Meet link.
+    if (out.meetBackup.on) {
+      out.rollout = 'pilot'
+      if (!isStudentAccount(req)) out.pilotTutorIds = []
+      else out.classroomTutorIds = []
+    } else if (!isStudentAccount(req)) {
+      // Staff lists decide per row; students never get the pilot list — only
+      // which of their OWN tutors teach in the classroom.
       out.rollout = s.rollout
       out.pilotTutorIds = (s.pilotTutorIds || []).map(String)
     } else {
@@ -77,6 +85,37 @@ export async function getConfig(req, res) {
     out.canListen = Boolean(canListen(req) && state.features.monitor)
     out.canManage = Boolean(isManager(req))
     res.json(out)
+  } catch (err) { fail(res, err) }
+}
+
+async function meetBackupView(s) {
+  const mb = s.meetBackup || {}
+  let changedByName = ''
+  if (mb.changedBy) {
+    const u = await User.findById(mb.changedBy).select('displayName email').lean()
+    changedByName = u?.displayName || u?.email || ''
+  }
+  return { on: meetBackupOn(s), changedAt: mb.changedAt || null, changedByName }
+}
+
+// PUT /meet-backup { on } — the one switch that sends every class to its Google
+// Meet link (the video server has a problem) and back. classroom.manage or
+// class_link.manage; students refused by the route.
+export async function updateMeetBackup(req, res) {
+  try {
+    if (!entitledFeatures().has('classroom')) return res.status(404).json({ error: 'Not found', code: 'classroom_off' })
+    if (typeof req.body?.on !== 'boolean') return res.status(400).json({ error: 'Say whether the Google Meet backup should be on or off', code: 'bad_request' })
+    const out = await setMeetBackup(req.body.on, req.user._id)
+    if (out.changed) {
+      const who = req.user.displayName || req.user.email
+      await logActivity({
+        level: 'warning', category: 'portal', action: out.on ? 'classroom_meet_backup_on' : 'classroom_meet_backup_off',
+        message: out.on ? `Google Meet backup switched ON by ${who}: every class uses its Meet link` : `Google Meet backup switched OFF by ${who}: classes are back in the portal`,
+        req, meta: { on: out.on, callsTold: out.told },
+      })
+    }
+    const state = await loadState()
+    res.json({ meetBackup: await meetBackupView(state.settings), changed: out.changed, callsTold: out.told })
   } catch (err) { fail(res, err) }
 }
 
@@ -175,8 +214,15 @@ function boardState(session, call, now) {
 }
 
 function alertView(a) {
-  return { id: String(a._id), kind: a.kind, at: a.at, score: a.score, durationSec: a.durationSec, resolvedAt: a.resolvedAt, ackAt: a.ackAt }
+  const view = { id: String(a._id), kind: a.kind, at: a.at, score: a.score, durationSec: a.durationSec, resolvedAt: a.resolvedAt, ackAt: a.ackAt }
+  // A phone number in class: the quote (numbers hidden), where and who.
+  if (a.kind === 'contact_number') Object.assign(view, { note: a.note || '', source: a.source || '', who: a.who || '' })
+  return view
 }
+
+// Phone-number warnings go to admins and QC only: a tutor reading their own
+// class report or list never sees them.
+const STAFF_ONLY_ALERTS = new Set(['contact_number'])
 
 // Has this person said "Seen" to the alert? Alerts acknowledged before the
 // per-person list existed count as seen by everyone, as they did then.
@@ -234,7 +280,12 @@ export async function getLive(req, res) {
     const from = new Date(`${shift}T00:00:00Z`)
     const to = new Date(from.getTime() + 2 * 86400_000)
     const q = { date: { $gte: from, $lt: to } }
-    if (s.rollout !== 'all') q.tutorId = { $in: s.pilotTutorIds || [] }
+    if (meetBackupOn(s)) {
+      // Classes are on Meet: the board only shows classes that already have a
+      // classroom call this shift (held before the switch, or still emptying out).
+      const held = await ClassCall.find({ scheduledAt: { $gte: new Date(from.getTime() - 86400_000) } }).select('sessionId').lean()
+      q._id = { $in: held.map(c => c.sessionId) }
+    } else if (s.rollout !== 'all') q.tutorId = { $in: s.pilotTutorIds || [] }
     const sessions = await ClassSession.find(q)
       .populate('studentId', 'name rollNo')
       .populate('tutorId', 'name qcUserIds')
@@ -281,7 +332,7 @@ export async function getLive(req, res) {
     rows.sort((a, b) => (order[a.state] - order[b.state]) || String(a.startsAt).localeCompare(String(b.startsAt)))
     const counts = rows.reduce((m, r) => { m[r.state] = (m[r.state] || 0) + 1; return m }, {})
     res.json({
-      shift, rows, counts, features: state.features, now: new Date().toISOString(),
+      shift, rows, counts, features: state.features, now: new Date().toISOString(), meetBackup: meetBackupOn(s),
       monitor: { sirenAfterMinutes: s.monitor?.sirenAfterMinutes ?? 0 },
     })
   } catch (err) { fail(res, err) }
@@ -292,7 +343,8 @@ export async function listCalls(req, res) {
   try {
     const state = await requireOn(res); if (!state) return
     const q = {}
-    if (!(isMonitor(req) && state.features.monitor)) {
+    const monitorView = isMonitor(req) && state.features.monitor
+    if (!monitorView) {
       if (!req.user.linkedTutorId || !state.settings.transcript?.tutorsSeeOwn || isStudentAccount(req)) {
         return res.status(403).json({ error: 'You cannot see class reports' })
       }
@@ -300,7 +352,7 @@ export async function listCalls(req, res) {
     }
     if (req.query.tutorId && /^[a-f0-9]{24}$/i.test(req.query.tutorId)) q.tutorId = q.tutorId || req.query.tutorId
     if (req.query.studentId && /^[a-f0-9]{24}$/i.test(req.query.studentId)) q.studentId = req.query.studentId
-    if (req.query.alert) q['alerts.kind'] = String(req.query.alert)
+    if (req.query.alert && (monitorView || !STAFF_ONLY_ALERTS.has(String(req.query.alert)))) q['alerts.kind'] = String(req.query.alert)
     const range = {}
     if (req.query.from) range.$gte = new Date(req.query.from)
     if (req.query.to) range.$lte = new Date(req.query.to)
@@ -326,7 +378,7 @@ export async function listCalls(req, res) {
       outcome: c.attendance?.outcome || '',
       studentMinutes: c.attendance?.studentMinutes ?? null,
       tutorMinutes: c.attendance?.tutorMinutes ?? null,
-      alerts: (c.alerts || []).map(a => a.kind),
+      alerts: (c.alerts || []).filter(a => monitorView || !STAFF_ONLY_ALERTS.has(a.kind)).map(a => a.kind),
       transcriptLines: c.transcriptLines || 0,
       summary: c.summary?.status || '',
       talk: c.features?.talk_time ? c.talk : null,
@@ -378,7 +430,7 @@ export async function getCall(req, res) {
         .filter(({ p, intervals }) => monitor || p.kind !== 'observer' || intervals.length)
         .map(({ p, intervals }) => ({ identity: p.identity, kind: p.kind, name: p.name, via: p.via, hidden: monitor ? p.hidden : false, admittedAt: p.admittedAt, intervals })),
       attendance: call.attendance,
-      alerts: call.alerts.map(alertView),
+      alerts: call.alerts.filter(a => monitor || !STAFF_ONLY_ALERTS.has(a.kind)).map(alertView),
       talk: f.talk_time ? call.talk : null,
       summary: f.summary ? call.summary : null,
       transcript: transcript ? transcript.map(l => ({ ...l, _id: undefined, id: String(l._id) })) : null,

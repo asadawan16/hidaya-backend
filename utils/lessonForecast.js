@@ -40,8 +40,10 @@ const monthLabel = (d) => new Date(d).toLocaleDateString('en-GB', { month: 'long
  * @param {Date|string} [input.target]  the date the family hopes to finish by
  * @param {boolean} [input.ammaFirst]  reading Juz Amma before the rest
  * @param {Date|string} [input.today]
+ * @param {{ wordsPerClass: number, classesPerWeek: number, perLesson?: number }} [input.planned]
+ *        the lesson setup's pace (Dec 2026): used until there are enough lessons to measure one
  */
-export function forecastKhatm({ position, lessons = [], classDates = [], target, ammaFirst = false, today = new Date() } = {}) {
+export function forecastKhatm({ position, lessons = [], classDates = [], target, ammaFirst = false, today = new Date(), planned } = {}) {
   const now = new Date(today)
   const left = remainingWords(position?.surah, position?.ayah, { ammaFirst })
   const done = Math.max(0, Math.min(100, Math.round(((TOTAL_WORDS - left) / TOTAL_WORDS) * 100)))
@@ -54,6 +56,8 @@ export function forecastKhatm({ position, lessons = [], classDates = [], target,
   const first = dated[0] ? new Date(dated[0].date) : null
   const sinceFirst = first ? Math.floor((now - first) / 86400_000) : 0
   if (!first || sinceFirst < MIN_DAYS || dated.length < MIN_LESSONS) {
+    const plan = plannedForecast({ base, left, planned, target, now, unitKey: 'words' })
+    if (plan) return { ...plan, readyAfter: first ? addDays(first, MIN_DAYS) : null }
     return {
       ...base,
       enough: false,
@@ -75,24 +79,74 @@ export function forecastKhatm({ position, lessons = [], classDates = [], target,
     wordsPerClass: inWindow.length ? Math.round(words / inWindow.length) : 0,
     classesPerWeek: Math.round((classesHeld / weeks) * 10) / 10,
   }
-  if (left === 0) return { ...base, enough: true, pace, finished: true, forecast: null }
-  if (wordsPerWeek <= 0) return { ...base, enough: true, pace, forecast: null, reason: 'No new Quran read in the last weeks' }
+  if (left === 0) return { ...base, enough: true, basis: 'measured', pace, finished: true, forecast: null }
+  if (wordsPerWeek <= 0) {
+    // Nothing new lately: the setup's pace still says when, if there is one.
+    const plan = plannedForecast({ base, left, planned, target, now, unitKey: 'words' })
+    if (plan) return plan
+    return { ...base, enough: true, basis: 'measured', pace, forecast: null, reason: 'No new Quran read in the last weeks' }
+  }
+  return withTarget({ ...base, enough: true, basis: 'measured', pace, forecast: when(now, left, wordsPerWeek) }, { left, perWeek: wordsPerWeek, target, now, unitKey: 'words' })
+}
 
-  const weeksLeft = left / (wordsPerWeek * BREAKS)
+function when(now, left, perWeek) {
+  const weeksLeft = left / (perWeek * BREAKS)
   const date = addDays(now, Math.round(weeksLeft * 7))
-  const out = { ...base, enough: true, pace, forecast: { date, month: monthLabel(date), weeks: Math.round(weeksLeft) } }
+  return { date, month: monthLabel(date), weeks: Math.round(weeksLeft) }
+}
 
-  if (target) {
-    const t = new Date(target)
-    const weeksToTarget = (t - now) / (7 * 86400_000)
-    const needed = weeksToTarget > 0 ? Math.ceil(left / (weeksToTarget * BREAKS)) : null
-    out.target = {
-      date: t,
-      month: monthLabel(t),
-      wordsPerWeekNeeded: needed,
-      onTrack: needed != null && wordsPerWeek >= needed,
-      passed: weeksToTarget <= 0,
-    }
+function withTarget(out, { left, perWeek, target, now, unitKey }) {
+  if (!target) return out
+  const t = new Date(target)
+  const weeksToTarget = (t - now) / (7 * 86400_000)
+  const needed = weeksToTarget > 0 ? Math.ceil(left / (weeksToTarget * BREAKS)) : null
+  out.target = {
+    date: t,
+    month: monthLabel(t),
+    [`${unitKey}PerWeekNeeded`]: needed,
+    onTrack: needed != null && perWeek >= needed,
+    passed: weeksToTarget <= 0,
   }
   return out
+}
+
+/**
+ * The forecast from the lesson setup: amount per class × classes a week.
+ * Null when the setup can't say (no setup, no classes in the timetable).
+ */
+function plannedForecast({ base, left, planned, target, now, unitKey }) {
+  const perClass = Number(planned?.[`${unitKey}PerClass`]) || 0
+  const classesPerWeek = Number(planned?.classesPerWeek) || 0
+  if (perClass <= 0 || classesPerWeek <= 0) return null
+  const perWeek = Math.round(perClass * classesPerWeek)
+  const pace = { [`${unitKey}PerWeek`]: perWeek, [`${unitKey}PerClass`]: perClass, classesPerWeek, perLesson: planned.perLesson || null }
+  if (left === 0) return { ...base, enough: true, basis: 'plan', pace, finished: true, forecast: null }
+  return withTarget({ ...base, enough: true, basis: 'plan', pace, forecast: when(now, left, perWeek) }, { left, perWeek, target, now, unitKey })
+}
+
+/**
+ * The same forecast for any amount (Qaida lines, Hifz words): measured from
+ * the lessons once there are enough, else the setup's pace.
+ *   lessons: [{ date, amount }] new reading only; planned: { amountPerClass, classesPerWeek, perLesson }
+ */
+export function forecastAmount({ remaining, total, lessons = [], planned, today = new Date() } = {}) {
+  const now = new Date(today)
+  const left = Math.max(0, remaining)
+  const base = { remaining: left, total, percentDone: total ? Math.max(0, Math.min(100, Math.round(((total - left) / total) * 100))) : 0 }
+  const dated = lessons.filter(l => l.date).sort((a, b) => new Date(a.date) - new Date(b.date))
+  const first = dated[0] ? new Date(dated[0].date) : null
+  const sinceFirst = first ? Math.floor((now - first) / 86400_000) : 0
+  if (first && sinceFirst >= MIN_DAYS && dated.length >= MIN_LESSONS) {
+    const windowDays = Math.min(WINDOW_DAYS, sinceFirst)
+    const from = addDays(now, -windowDays)
+    const inWindow = dated.filter(l => new Date(l.date) >= from)
+    const amount = inWindow.reduce((n, l) => n + (Number(l.amount) || 0), 0)
+    const perWeek = Math.round((amount / (windowDays / 7)) * 10) / 10
+    const pace = { amountPerWeek: perWeek, amountPerClass: inWindow.length ? Math.round((amount / inWindow.length) * 10) / 10 : 0 }
+    if (left === 0) return { ...base, enough: true, basis: 'measured', pace, finished: true, forecast: null }
+    if (perWeek > 0) return { ...base, enough: true, basis: 'measured', pace, forecast: when(now, left, perWeek) }
+  }
+  const plan = plannedForecast({ base, left, planned, target: null, now, unitKey: 'amount' })
+  if (plan) return plan
+  return { ...base, enough: false, reason: first ? 'Not enough lessons yet to see a pace' : 'No lessons logged yet', readyAfter: first ? addDays(first, MIN_DAYS) : null }
 }

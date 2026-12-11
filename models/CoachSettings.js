@@ -28,6 +28,14 @@ const levelSchema = new mongoose.Schema({
   items: { type: [levelItemSchema], default: [] },
 })
 
+const hiringTestSchema = new mongoose.Schema({
+  scenarioKey: { type: String, required: true },
+  scenarioTitle: { type: String, default: '' },
+  difficulty: { type: String, enum: ['very_easy', 'easy', 'normal', 'hard'], required: true },
+  durationMin: { type: Number },
+  passScore: { type: Number, min: 0, max: 100, default: 60 },
+}, { _id: false })
+
 const coachSettingsSchema = new mongoose.Schema({
   key: { type: String, default: 'default', unique: true },
   enabled: { type: Boolean, default: true },
@@ -51,6 +59,14 @@ const coachSettingsSchema = new mongoose.Schema({
   scriptsSeededAt: { type: Date },
   levels: { type: [levelSchema], default: [] },
   levelsUpdatedAt: { type: Date },
+  // What the Training stage of the Hiring board asks of a candidate
+  // (services/hiringTraining.js): finish the first `levelsRequired` levels
+  // (capped at the levels defined; 0 = none) and, when `test` is set, pass
+  // that test, given to every candidate as they reach Training.
+  hiringTraining: {
+    levelsRequired: { type: Number, min: 0, max: 20, default: 1 },
+    test: { type: hiringTestSchema, default: undefined },
+  },
   updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true })
 

@@ -44,13 +44,17 @@ const participantSchema = new mongoose.Schema({
 }, { _id: false })
 
 const alertSchema = new mongoose.Schema({
-  kind: { type: String, enum: ['crying', 'teacher_silent', 'tutor_late', 'student_absent', 'student_left'], required: true },
+  kind: { type: String, enum: ['crying', 'teacher_silent', 'tutor_late', 'student_absent', 'student_left', 'contact_number'], required: true },
   at: { type: Date, required: true },
   identity: { type: String, default: '' },
   score: { type: Number },
   // Seconds the condition had lasted when the alert fired (silence, waiting…).
   durationSec: { type: Number },
   note: { type: String, default: '' },
+  // contact_number (a phone number came up): where it was seen and who said it.
+  // The quote is in `note`, numbers hidden.
+  source: { type: String, enum: ['chat', 'transcript', 'review'] },
+  who: { type: String, enum: ['tutor', 'student', 'other'] },
   resolvedAt: { type: Date },
   // The first acknowledgement (kept for older readers)…
   ackAt: { type: Date },

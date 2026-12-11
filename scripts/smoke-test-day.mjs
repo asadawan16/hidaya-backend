@@ -36,6 +36,7 @@ process.env.CLASSROOM_FEATURES = 'all'
 const { default: User } = await import('../models/User.js')
 const { default: Role } = await import('../models/Role.js')
 const { default: Student } = await import('../models/Student.js')
+const { default: StudentLessonState } = await import('../models/StudentLessonState.js')
 const { default: TutorProfile } = await import('../models/TutorProfile.js')
 const { default: ClassSlot } = await import('../models/ClassSlot.js')
 const { default: ClassSession } = await import('../models/ClassSession.js')
@@ -157,6 +158,8 @@ try {
   for (const k of [1, 2, 3, 4, 5, 6]) st[k] = await Student.create({ name: `Student ${k}`, rollNo: `HID-${k}`, status: 'active' })
   st.leave = await Student.create({ name: 'On Leave', rollNo: 'HID-L', status: 'leave' })
   st.left = await Student.create({ name: 'Has Left', rollNo: 'HID-X', status: 'left' })
+  // Lesson setup done for everyone (the Dec 2026 first-class gate is tested in smoke-lesson-plan).
+  for (const x of Object.values(st)) await StudentLessonState.create({ studentId: x._id, plan: { setupAt: new Date() } })
   stUser.linkedStudentId = st[1]._id
   await stUser.save()
 

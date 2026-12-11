@@ -26,7 +26,10 @@ export const PERMISSIONS = {
   // RESTRICTION_PERMISSIONS below.
   // lesson.settings — Phase 2: how classes open (dua, durood), revision pop-ups,
   // missed-class rules, holidays (the Lesson settings page).
-  lesson: ['lesson.read', 'lesson.log', 'lesson.approve', 'lesson.log_only', 'lesson.settings'],
+  // lesson.plan — Dec 2026 feedback: set, change or reset a student's lesson
+  // setup (subjects, ayahs/lines per lesson, where they continue from) and
+  // approve a tutor's request to change the amount per lesson.
+  lesson: ['lesson.read', 'lesson.log', 'lesson.approve', 'lesson.log_only', 'lesson.settings', 'lesson.plan'],
 
   // Letter-joining game (Phase 2 C1): learning.manage = the word bank;
   // learning.assign = send test links and see results (tutors: their own students).
@@ -241,7 +244,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   principal: [
     'student.read', 'student.approve', 'enrollment.read', 'enrollment.update',
     'tutor.read', 'assignment.read',
-    'lesson.read', 'lesson.settings', 'assessment.read',
+    'lesson.read', 'lesson.settings', 'lesson.plan', 'assessment.read',
     'learning.manage', 'learning.assign',
     'hiring.read', 'hiring.manage',
     'notice.read', 'notice.create', 'notice.manage',
@@ -299,7 +302,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   qci: [
     'student.read', 'tutor.read',
     'assignment.read', 'assignment.request',
-    'lesson.read', 'lesson.approve', 'learning.assign', 'hiring.read',
+    'lesson.read', 'lesson.approve', 'lesson.plan', 'learning.assign', 'hiring.read',
     'assessment.read', 'assessment.create', 'assessment.template_manage',
     // QCI oversees the teaching schedule (manages tutors), so gets the full
     // session board + slot management, same surfaces as management roles.

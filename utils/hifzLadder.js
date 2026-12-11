@@ -19,7 +19,7 @@ export const diffDays = (a, b) => Math.round((Date.parse(`${a}T00:00:00Z`) - Dat
 /** The lesson's quality → the ladder's grade. */
 export function gradeOf(quality) {
   if (quality === 'excellent' || quality === 'superb') return 'strong'
-  if (quality === 'not_good') return 'weak'
+  if (quality === 'not_good' || quality === 'not_learnt') return 'weak'
   return 'pass'
 }
 

@@ -16,6 +16,17 @@ const classroomSettingsSchema = new mongoose.Schema({
   rollout: { type: String, enum: ['pilot', 'all'], default: 'pilot' },
   pilotTutorIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'TutorProfile' }],
 
+  // Disaster recovery: ON sends every class back to its Google Meet link (the
+  // video server has a problem). Nothing else changes: the pilot list, the Meet
+  // links and the student's /my-class link stay as they are, and switching it
+  // OFF brings the classroom back. services/classroom.js#tutorInRollout reads it,
+  // so every "is this class in the classroom?" answer follows it.
+  meetBackup: {
+    on: { type: Boolean, default: false },
+    changedAt: Date,
+    changedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  },
+
   // The join window around a class.
   joinEarlyMinutes: { type: Number, default: 10, min: 0, max: 60 },
   closeAfterMinutes: { type: Number, default: 20, min: 0, max: 120 },

@@ -42,6 +42,7 @@ const { default: ClassCall } = await import('../models/ClassCall.js')
 const { default: ClassTranscriptLine } = await import('../models/ClassTranscriptLine.js')
 const { default: ClassroomSettings } = await import('../models/ClassroomSettings.js')
 const { default: StudentClassLink } = await import('../models/StudentClassLink.js')
+const { default: StudentLessonState } = await import('../models/StudentLessonState.js')
 const { default: Notification } = await import('../models/Notification.js')
 const { default: ClassSlot } = await import('../models/ClassSlot.js')
 const { DEFAULT_ROLE_PERMISSIONS } = await import('../config/permissions.js')
@@ -168,6 +169,8 @@ try {
   const sOther = await mkSession(sara, -2, tutor2)
   const sAway = await mkSession(away, -2)
   const sLeaves = await mkSession(rida, -10)
+  // Every student here already had their lesson setup (Dec 2026 gate) except Rida, checked below.
+  for (const s of [ahmed, sara, omar, zain, hana, away]) await StudentLessonState.create({ studentId: s._id, plan: { setupAt: new Date() } })
 
   console.log('\nNot paid for: nothing exists')
   let r = await http('GET', '/portal/classroom/config', { user: tUser })
@@ -373,6 +376,10 @@ try {
   await ClassSession.updateOne({ _id: sMissed._id }, { $set: { status: 'started' } })
 
   // Student came, then left early while the tutor stays → student_left (once), cleared when they return.
+  // First class with a student who was never set up: the tutor does the lesson setup first.
+  const noSetup = await http('POST', `/portal/classroom/sessions/${sLeaves._id}/join`, { user: tUser })
+  ok(noSetup.status === 409 && noSetup.data.code === 'setup_required' && noSetup.data.studentId === String(rida._id), 'the tutor cannot start a first class before the lesson setup', noSetup.data)
+  await StudentLessonState.create({ studentId: rida._id, plan: { setupAt: new Date() } })
   const lvJoin = await http('POST', `/portal/classroom/sessions/${sLeaves._id}/join`, { user: tUser })
   await hook('participant_joined', lvJoin.data.room, `tutor:${tutor._id}`)
   await hook('participant_joined', lvJoin.data.room, `student:${rida._id}`)
@@ -621,6 +628,7 @@ try {
 
   // Minutes count from admission: a link student never let in attended 0 minutes.
   const lina = await mkStudent('HID508', 'Lina Noor')
+  await StudentLessonState.create({ studentId: lina._id, plan: { setupAt: new Date() } })
   await StudentClassLink.create({ student: lina._id, studentName: lina.name, rollNo: 'HID508', token: 'hid508', url: 'https://meet.google.com/lina-link' })
   const sLina = await mkSession(lina, -3)
   const linaT = await http('POST', `/portal/classroom/sessions/${sLina._id}/join`, { user: tUser })
@@ -637,6 +645,7 @@ try {
 
   // Back-to-back classes: the student link goes to the one on now.
   const bea = await mkStudent('HID509', 'Bea Saleem')
+  await StudentLessonState.create({ studentId: bea._id, plan: { setupAt: new Date() } })
   const beaUser = await mkUser('Bea Saleem', 'student', { linkedStudentId: bea._id })
   await StudentClassLink.create({ student: bea._id, studentName: bea.name, rollNo: 'HID509', token: 'hid509', url: 'https://meet.google.com/bea-link' })
   const sBeaPrev = await mkSession(bea, -32)
@@ -648,6 +657,7 @@ try {
 
   // A Meet class on now is never interrupted by a classroom class later on.
   const dua = await mkStudent('HID510', 'Dua Fatima')
+  await StudentLessonState.create({ studentId: dua._id, plan: { setupAt: new Date() } })
   await StudentClassLink.create({ student: dua._id, studentName: dua.name, rollNo: 'HID510', token: 'hid510', url: 'https://meet.google.com/dua-link' })
   await mkSession(dua, -2, tutor2)
   const sDuaLater = await mkSession(dua, 40)
@@ -668,6 +678,7 @@ try {
 
   // The student hears "you missed it" when the room closes, once.
   const gul = await mkStudent('HID511', 'Gul Bano')
+  await StudentLessonState.create({ studentId: gul._id, plan: { setupAt: new Date() } })
   const gulUser = await mkUser('Gul Bano', 'student', { linkedStudentId: gul._id })
   await Student.updateOne({ _id: gul._id }, { $set: { userId: gulUser._id } })
   const sGul = await mkSession(gul, -20)

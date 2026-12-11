@@ -17,7 +17,7 @@ import Complaint from '../models/Complaint.js'
 import LessonEntry from '../models/LessonEntry.js'
 import StudentStatusHistory from '../models/StudentStatusHistory.js'
 import { assessmentBreakdown } from '../utils/assessmentScore.js'
-import { studentSummary, parseRange, quranForecast } from '../services/lessonSummary.js'
+import { studentSummary, parseRange, quranForecast, subjectForecasts } from '../services/lessonSummary.js'
 import { attentionList, viewerStudentScope, studentsOfTutor, nudgeTutors, ATTENTION_THRESHOLD } from '../services/studentRisk.js'
 
 // Build a short human summary of what was taught in a daily lesson entry.
@@ -605,7 +605,9 @@ export async function getStudentForecast(req, res) {
     if (!/^[a-f0-9]{24}$/i.test(String(studentId)) || !(await Student.exists({ _id: studentId }))) {
       return res.status(404).json({ error: 'Student not found' })
     }
-    res.json(await quranForecast(studentId))
+    // Dec 2026: one forecast per subject in the setup (Qaida and Hifz too).
+    const [quran, subjects] = await Promise.all([quranForecast(studentId), subjectForecasts(studentId)])
+    res.json({ ...quran, subjects })
   } catch (err) {
     console.error('Student forecast error:', err)
     res.status(500).json({ error: 'Server error' })

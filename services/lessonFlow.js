@@ -1,7 +1,8 @@
 import mongoose from 'mongoose'
 import { refreshRisk } from './studentRisk.js'
 import { hearRevision, revisionView } from './hifzRevision.js'
-import LessonEntry, { LESSON_QUALITY } from '../models/LessonEntry.js'
+import LessonEntry, { LESSON_QUALITY, WEAK_QUALITY, LESSON_SUBJECTS } from '../models/LessonEntry.js'
+import { afterPlanLessonSaved, plannedLessons, planView, revisionFor, subjectMatch, nextInOrder } from './lessonPlan.js'
 import StudentLessonState from '../models/StudentLessonState.js'
 import ReviseItem from '../models/ReviseItem.js'
 import LessonSettings from '../models/LessonSettings.js'
@@ -133,6 +134,13 @@ export async function prepareLesson(lesson = {}, { userId } = {}) {
     if (it.curriculumItemId && curriculum.has(String(it.curriculumItemId))) out.curriculumItemId = it.curriculumItemId
     // Added back from "Still to revise": revision, never the next new portion.
     if (it.fromRevise === true) out.fromRevise = true
+    // Dec 2026: the reading subject (its own place and setup) and "Repeat next class".
+    if (kind !== 'item') {
+      const subject = LESSON_SUBJECTS.includes(it.subject) ? it.subject : ''
+      if (kind === 'qaida') out.subject = 'qaida'
+      else if (subject === 'nazra' || subject === 'hifz') out.subject = subject
+      if (it.repeatNext === true) out.repeatNext = true
+    }
     if (kind === 'quran') {
       out.ref = cleanQuranRef(it.ref)
       out.words = wordsInRange(out.ref.surah, out.ref.ayahFrom, out.ref.surahTo || out.ref.surah, out.ref.ayahTo)
@@ -169,6 +177,12 @@ export async function prepareLesson(lesson = {}, { userId } = {}) {
       .map(h => ({ n: int(h?.n), grade: h?.grade }))
       .filter(h => h.n >= 1 && h.n <= 114 && ['weak', 'pass', 'strong'].includes(h.grade) && !seen.has(h.n) && seen.add(h.n))
   }
+  if (Array.isArray(lesson.portionRevision)) {
+    const seen = new Set()
+    fields.portionRevision = lesson.portionRevision.slice(0, 20)
+      .map(g => ({ key: String(g?.key || '').slice(0, 40), grade: g?.grade, ...(g?.recent === true ? { recent: true } : {}) }))
+      .filter(g => /^[qk]:[\d:-]+$/.test(g.key) && ['weak', 'pass', 'strong'].includes(g.grade) && !seen.has(g.key) && seen.add(g.key))
+  }
   if (structured || lesson.schemaVersion === 2) {
     fields.schemaVersion = 2
     fields.wordsRead = wordsRead
@@ -195,7 +209,7 @@ export async function prepareLesson(lesson = {}, { userId } = {}) {
 
 // The structured-only fields. A lesson saved again with the quick (classic)
 // form must lose them, or it keeps the old words, quality and checklist.
-const V2_FIELDS = ['schemaVersion', 'wordsRead', 'quality', 'opening', 'checklist', 'popups', 'hifzRevision']
+const V2_FIELDS = ['schemaVersion', 'wordsRead', 'quality', 'opening', 'checklist', 'popups', 'hifzRevision', 'portionRevision']
 
 /** `fields` for entry.set(): a classic save clears what an earlier structured save left. */
 export function lessonFields(fields) {
@@ -274,7 +288,7 @@ export async function afterLessonSaved(entry, { isNew = true, userId } = {}) {
     const ref = { ...it.ref.toObject?.() ?? it.ref, ...(it.curriculumItemId ? { curriculumItemId: it.curriculumItemId } : {}) }
     if (it.mistakes?.length) {
       toOpen.push({ studentId, source: 'mistake', ref, marks: it.mistakes.map(m => ({ verseKey: m.verseKey, position: m.position, qaidaLine: m.qaidaLine, cell: m.cell, unitIndex: m.unitIndex, mark: m.mark, kind: m.kind, note: m.note })), lessonEntryId: entry._id, createdBy: userId })
-    } else if (it.quality === 'not_good') {
+    } else if (WEAK_QUALITY.includes(it.quality)) {
       toOpen.push({ studentId, source: 'weak_rating', ref, marks: [], lessonEntryId: entry._id, createdBy: userId })
     }
   }
@@ -292,6 +306,8 @@ export async function afterLessonSaved(entry, { isNew = true, userId } = {}) {
       }
     }
   }
+  // The older-lessons ladder (Dec 2026): new portions join, graded revision moves.
+  await afterPlanLessonSaved(entry)
   // Needs attention (A6) moves with every lesson.
   await refreshRisk(studentId)
   return entry
@@ -300,13 +316,16 @@ export async function afterLessonSaved(entry, { isNew = true, userId } = {}) {
 // The latest new portion of each kind: a lesson from the newest class date
 // (never an older class logged or changed late), not a repeat, not Hifz
 // sabqi/manzil, not a revise item, not a revision lesson.
-const NEW_ITEM = (kind) => ({ 'ref.kind': kind, repeat: { $ne: true }, portion: { $nin: ['sabqi', 'manzil'] }, fromRevise: { $ne: true } })
+// Quran is split by subject (Dec 2026): Nazra reading and Hifz memorising each
+// keep their own place; older rows with no subject count Hifz by portion 'new'.
+const NEW_ITEM = (subject) => ({ ...subjectMatch(subject), repeat: { $ne: true }, portion: { $nin: ['sabqi', 'manzil'] }, fromRevise: { $ne: true } })
+const itemSubject = (i) => i.subject || (i.ref?.kind === 'qaida' ? 'qaida' : i.portion === 'new' ? 'hifz' : 'nazra')
 
-async function latestNew(studentId, kind) {
-  const e = await LessonEntry.findOne({ studentId, schemaVersion: 2, kind: { $ne: 'revision' }, items: { $elemMatch: NEW_ITEM(kind) } })
+async function latestNew(studentId, subject) {
+  const e = await LessonEntry.findOne({ studentId, schemaVersion: 2, kind: { $ne: 'revision' }, items: { $elemMatch: NEW_ITEM(subject) } })
     .sort({ date: -1, createdAt: -1 }).select('date items').lean()
   if (!e) return null
-  return { item: [...e.items].reverse().find(i => i.ref?.kind === kind && isNewPortion(i)), at: e.date }
+  return { item: [...e.items].reverse().find(i => i.ref && i.ref.kind !== 'item' && itemSubject(i) === subject && isNewPortion(i)), at: e.date }
 }
 
 /**
@@ -314,7 +333,7 @@ async function latestNew(studentId, kind) {
  * for an older class or a deleted lesson can never move it backwards).
  */
 export async function refreshPosition(studentId) {
-  const [q, k] = await Promise.all([latestNew(studentId, 'quran'), latestNew(studentId, 'qaida')])
+  const [q, k, h] = await Promise.all([latestNew(studentId, 'nazra'), latestNew(studentId, 'qaida'), latestNew(studentId, 'hifz')])
   const $set = {}, $unset = {}
   if (q?.item) {
     const r = q.item.ref
@@ -322,6 +341,8 @@ export async function refreshPosition(studentId) {
   } else $unset.quran = 1
   if (k?.item) $set.qaida = { lesson: k.item.ref.qaidaLesson, page: k.item.ref.qaidaPage, line: k.item.ref.lineTo || k.item.ref.lineFrom, at: k.at }
   else $unset.qaida = 1
+  if (h?.item) $set.hifz = { surah: h.item.ref.surahTo || h.item.ref.surah, ayah: h.item.ref.ayahTo || h.item.ref.ayahFrom, at: h.at }
+  else $unset.hifz = 1
   const update = { $setOnInsert: { studentId } }
   if (Object.keys($set).length) update.$set = $set
   if (Object.keys($unset).length) update.$unset = $unset
@@ -403,6 +424,9 @@ export async function nextLesson(studentId) {
   }
 
   const q = state?.quran
+  // The lesson setup (Dec 2026): today's planned portions and what is read again.
+  const planned = await plannedLessons(studentId, state)
+  const revision = await revisionFor(studentId, state, { planned })
   return {
     student: { id: String(student._id), name: student.name, rollNo: student.rollNo || '' },
     classNumber,
@@ -411,6 +435,7 @@ export async function nextLesson(studentId) {
     hifz: (student.courseLabels || []).includes('hifz') || hifz.due.length + hifz.upcoming.length > 0,
     continueFrom: {
       quran: q?.surah ? { last: { surah: q.surah, ayah: q.ayah, page: q.page || null, juz: q.juz || null }, next: nextAyah(q.surah, q.ayah) } : null,
+      hifz: state?.hifz?.surah ? { last: { surah: state.hifz.surah, ayah: state.hifz.ayah }, next: nextInOrder(state?.plan?.hifz?.order || 'reverse_surahs', state.hifz.surah, state.hifz.ayah) } : null,
       qaida: state?.qaida?.lesson ? { lesson: state.qaida.lesson, page: state.qaida.page, line: state.qaida.line } : null,
     },
     opening: (settings.openingSequence || []).filter(o => o.enabled).map(o => ({ key: o.key, label: o.label, contentKey: o.ref })),
@@ -421,6 +446,9 @@ export async function nextLesson(studentId) {
     hifzRevision: hifz.due.slice(0, 10),
     hifzUpcoming: hifz.upcoming.slice(0, 3),
     mushaf: settings.mushaf,
+    plan: planView(state),
+    planned,
+    revision,
   }
 }
 

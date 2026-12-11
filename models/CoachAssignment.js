@@ -37,6 +37,9 @@ const coachAssignmentSchema = new mongoose.Schema({
   score: { type: Number },
 
   taskId: { type: mongoose.Schema.Types.ObjectId, ref: 'Task' },
+  // The hiring card this test is part of (the Training stage's default test,
+  // services/hiringTraining.js)
+  applicationId: { type: mongoose.Schema.Types.ObjectId, ref: 'TutorApplication' },
   assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   assignedByName: { type: String, default: '' },
 }, { timestamps: true })
@@ -45,5 +48,7 @@ coachAssignmentSchema.index({ userId: 1, status: 1, createdAt: -1 })
 coachAssignmentSchema.index({ status: 1, createdAt: -1 })
 // One assignment per person per task
 coachAssignmentSchema.index({ taskId: 1, userId: 1 }, { unique: true, partialFilterExpression: { taskId: { $exists: true } } })
+// One training test per person per hiring card
+coachAssignmentSchema.index({ applicationId: 1, userId: 1 }, { unique: true, partialFilterExpression: { applicationId: { $exists: true } } })
 
 export default mongoose.model('CoachAssignment', coachAssignmentSchema)

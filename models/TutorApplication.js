@@ -56,9 +56,13 @@ const tutorApplicationSchema = new mongoose.Schema({
   // An account under the `candidate` role (English Coach only) for the test stage.
   candidateUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   hiredTutorId: { type: mongoose.Schema.Types.ObjectId, ref: 'TutorProfile' },
+  // When the hiring managers were told the candidate finished their English
+  // training (services/hiringTraining.js) — once per card.
+  trainingDoneAt: { type: Date },
 }, { timestamps: true })
 
 tutorApplicationSchema.index({ stage: 1, stageEnteredAt: 1 })
 tutorApplicationSchema.index({ email: 1 })
+tutorApplicationSchema.index({ candidateUserId: 1 }, { sparse: true })
 
 export default mongoose.model('TutorApplication', tutorApplicationSchema)

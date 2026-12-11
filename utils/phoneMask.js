@@ -43,6 +43,12 @@ export function maskPhoneNumbers(text) {
   })
 }
 
+/** Every phone number in the text, as written (the class contact check, utils/contactCheck.js). */
+export function findPhoneNumbers(text) {
+  if (!text) return []
+  return (String(text).match(CANDIDATE) || []).filter(isPhone).map(m => m.trim())
+}
+
 /** Does the text contain a phone number? */
 export function containsPhoneNumber(text) {
   return maskPhoneNumbers(text) !== String(text || '')

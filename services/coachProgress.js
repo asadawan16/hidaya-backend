@@ -247,6 +247,11 @@ export async function onSessionScored(s) {
   try {
     if (s.assignmentId) await assignmentScored(s)
     if (s.levelItemId) await levelScored(s)
+    // A hiring candidate may just have finished their training (Hiring board)
+    if (s.assignmentId || s.levelItemId) {
+      const { checkTrainingDone } = await import('./hiringTraining.js')
+      await checkTrainingDone(s.userId)
+    }
   } catch (err) {
     console.error('English Coach progress update failed:', err.message)
   }

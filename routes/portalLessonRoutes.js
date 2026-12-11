@@ -9,6 +9,9 @@ import {
   getRevision, addRevision, overrideRevision, removeRevision,
 } from '../controllers/portalLessonController.js'
 import { denyStudentAccounts } from '../middleware/studentScope.js'
+import {
+  getPlan, putPlan, deletePlan, getRequests, postRequest, approveRequest, rejectRequest, deleteRequest,
+} from '../controllers/portalLessonPlanController.js'
 
 const router = Router()
 router.use(portalAuth)
@@ -45,6 +48,16 @@ router.put('/state/:studentId', requirePermission('lesson.log'), denyStudentAcco
 router.get('/settings/missed-preview', requirePermission('lesson.settings'), denyStudentAccounts, getAutoMissedPreview)
 router.get('/settings', requireAnyPermission('lesson.log', 'lesson.settings'), denyStudentAccounts, getLessonSettings)
 router.put('/settings', requirePermission('lesson.settings'), denyStudentAccounts, updateLessonSettings)
+
+// The lesson setup (Dec 2026): set in the first class, changed by lesson.plan.
+router.get('/plan-requests', requirePermission('lesson.plan'), denyStudentAccounts, getRequests)
+router.post('/plan-requests/:id/approve', requirePermission('lesson.plan'), denyStudentAccounts, approveRequest)
+router.post('/plan-requests/:id/reject', requirePermission('lesson.plan'), denyStudentAccounts, rejectRequest)
+router.delete('/plan-requests/:id', requireAnyPermission('lesson.log', 'lesson.plan'), denyStudentAccounts, deleteRequest)
+router.get('/plan/:studentId', requireAnyPermission('lesson.log', 'lesson.plan'), denyStudentAccounts, getPlan)
+router.put('/plan/:studentId', requireAnyPermission('lesson.log', 'lesson.plan'), denyStudentAccounts, putPlan)
+router.delete('/plan/:studentId', requirePermission('lesson.plan'), denyStudentAccounts, deletePlan)
+router.post('/plan/:studentId/requests', requirePermission('lesson.log'), denyStudentAccounts, postRequest)
 
 router.get('/:id', requirePermission('lesson.read'), getLesson)
 

@@ -4,7 +4,7 @@ import LessonEntry from '../models/LessonEntry.js'
 import ClassSession from '../models/ClassSession.js'
 import LessonSettings from '../models/LessonSettings.js'
 import { previewAutoMissed } from '../services/autoMissed.js'
-import { studentSummary, parseRange, quranForecast } from '../services/lessonSummary.js'
+import { studentSummary, parseRange, quranForecast, subjectForecasts } from '../services/lessonSummary.js'
 import { revisionView, setOverride, addManual, addFromApproval } from '../services/hifzRevision.js'
 import RevisionItem from '../models/RevisionItem.js'
 import { OVERRIDES } from '../utils/hifzLadder.js'
@@ -485,7 +485,9 @@ export async function getLessonForecast(req, res) {
     if (!/^[a-f0-9]{24}$/i.test(String(studentId)) || !(await Student.exists({ _id: studentId }))) {
       return res.status(404).json({ error: 'Student not found' })
     }
-    res.json(await quranForecast(studentId))
+    // Dec 2026: one forecast per subject in the setup (Qaida and Hifz too).
+    const [quran, subjects] = await Promise.all([quranForecast(studentId), subjectForecasts(studentId)])
+    res.json({ ...quran, subjects })
   } catch (err) {
     console.error('Lesson forecast error:', err)
     res.status(500).json({ error: 'Server error' })

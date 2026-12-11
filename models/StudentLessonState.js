@@ -1,5 +1,27 @@
 import mongoose from 'mongoose'
 
+const quranStart = () => ({
+  surah: { type: Number, min: 1, max: 114 },
+  ayah: { type: Number, min: 1 },
+})
+
+// One subject of the lesson setup. `perLesson` = lines (Qaida) or ayahs
+// (Nazra, Hifz). `startAt` = when `start` was set: lessons saved before it
+// never move this subject's place.
+function planSubject(start) {
+  return {
+    on: { type: Boolean, default: false },
+    perLesson: { type: Number, min: 1, max: 60 },
+    start,
+    startAt: { type: Date },
+    // Quran only: mushaf (1 → 114), amma_first (78 → 114, then 1 → 77) or
+    // reverse_surahs (114, 113, … each surah from its first ayah).
+    order: { type: String, enum: ['mushaf', 'amma_first', 'reverse_surahs'] },
+    updatedAt: { type: Date },
+    updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  }
+}
+
 /**
  * Where one student is in their lessons — one document per student, kept up to
  * date as lessons are saved (Phase 2). It is a cache of what the lessons say,
@@ -22,6 +44,28 @@ const studentLessonStateSchema = new mongoose.Schema({
     page: { type: Number, min: 1 },
     line: { type: Number, min: 1 },
     at: { type: Date },
+  },
+  // Hifz's own place (Dec 2026); `quran` above is the Nazra reading.
+  hifz: {
+    surah: { type: Number, min: 1, max: 114 },
+    ayah: { type: Number, min: 1 },
+    at: { type: Date },
+  },
+
+  // The lesson setup (Dec 2026): per reading subject, how much is read per
+  // lesson and where the student starts. Done by the tutor in the first class
+  // (services/lessonPlan.js), changed afterwards only by `lesson.plan` holders
+  // or through an approved request. `setupAt` unset = never set up.
+  plan: {
+    setupAt: { type: Date },
+    setupBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    qaida: planSubject({
+      lesson: { type: Number, min: 1 },
+      page: { type: Number, min: 1 },
+      line: { type: Number, min: 1 },
+    }),
+    nazra: planSubject(quranStart()),
+    hifz: planSubject(quranStart()),
   },
 
   // Classes held with a structured lesson — what the pop-up rules count.

@@ -80,7 +80,7 @@ export function computeRisk({ lessons = [], classes = [], openRevise = 0, revisi
   }
 
   // "Not good" more than once lately.
-  const weak = last5.filter(l => l.quality === 'not_good').length
+  const weak = last5.filter(l => l.quality === 'not_good' || l.quality === 'not_learnt').length
   if (weak >= 2) {
     signals.push({
       score: 30 + weak * 14,

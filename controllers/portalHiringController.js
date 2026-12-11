@@ -5,7 +5,15 @@ import User from '../models/User.js'
 import Role from '../models/Role.js'
 import Notification from '../models/Notification.js'
 import CoachSession from '../models/CoachSession.js'
+import CoachSettings from '../models/CoachSettings.js'
 import { createNotification } from './portalNotificationController.js'
+import { DIFFICULTIES, ALLOWED_DURATIONS } from '../config/coachScenarios.js'
+import { allScenarios } from '../services/coachScripts.js'
+import { cleanTestSpec, MAX_LEVELS } from '../services/coachProgress.js'
+import {
+  holdersOf, passesTraining, trainingRule, trainingStatus, trainingOf, ensureTrainingTest, syncTrainingTests,
+} from '../services/hiringTraining.js'
+import { pickable, levelsView } from './portalCoachLevelController.js'
 import { generateTutorId } from './portalTutorController.js'
 import { logActivity } from '../utils/activityLogger.js'
 
@@ -15,9 +23,11 @@ import { logActivity } from '../utils/activityLogger.js'
  * applied → review → interview → training → test → documents → hired, or
  * rejected. A card is "stuck" when it has sat in its stage longer than
  * STUCK_DAYS — worked out when read, and a daily note tells the people who
- * manage hiring. For the test stage a candidate can get a portal account
- * that only opens the English Coach; hiring turns that account (or a new
- * one) into a tutor.
+ * manage hiring. A candidate gets a portal account that only opens the
+ * English Coach; making it moves the card to Training, where the English
+ * training (services/hiringTraining.js: levels + a test, set on the Hiring
+ * page) must be finished before the card moves on (or "move anyway").
+ * Hiring turns that account (or a new one) into a tutor.
  */
 
 export const STUCK_DAYS = { applied: 2, review: 3, interview: 5, training: 14, test: 5, documents: 7 }
@@ -67,13 +77,6 @@ function cleanFields(b = {}) {
   if (b.experienceYears !== undefined && b.experienceYears !== '') { const n = Number(b.experienceYears); if (Number.isFinite(n)) out.experienceYears = Math.max(0, Math.min(60, Math.round(n))) }
   if (Array.isArray(b.subjects)) out.subjects = [...new Set(b.subjects.filter(s => SUBJECTS.includes(s)))]
   return out
-}
-
-/** Active users whose roles hold this permission. */
-async function holdersOf(permission) {
-  const roles = await Role.find({ permissions: permission }).select('_id').lean()
-  if (!roles.length) return []
-  return User.find({ status: 'active', roles: { $in: roles.map(r => r._id) } }).select('_id').lean()
 }
 
 // ── Public: the careers form ──────────────────────────────────────────────
@@ -150,6 +153,15 @@ export async function listApplications(req, res) {
       TutorApplication.aggregate([{ $group: { _id: '$stage', n: { $sum: 1 } } }]),
     ])
     const list = records.map(view)
+    // The Training column's cards carry a short "how far along" line
+    const inTraining = list.filter(a => a.stage === 'training')
+    if (inTraining.length) {
+      const status = await trainingStatus(inTraining)
+      for (const a of inTraining) {
+        const t = status.get(String(a._id))
+        a.training = { complete: t.complete, label: t.label }
+      }
+    }
     res.json({
       records: list,
       counts: Object.fromEntries(HIRING_STAGES.map(s => [s, counts.find(c => c._id === s)?.n || 0])),
@@ -168,14 +180,18 @@ export async function getApplication(req, res) {
       .populate('hiredTutorId', 'name tutorId').lean()
     if (!a) return res.status(404).json({ error: 'Not found' })
     const coach = a.candidateUserId
-      ? await CoachSession.find({ userId: a.candidateUserId }).sort({ createdAt: -1 }).limit(10).select('status result.overall result.band result.cefr scenario.title createdAt').lean()
+      ? await CoachSession.find({ userId: a.candidateUserId }).sort({ createdAt: -1 }).limit(10).select('status result.overall result.band result.cefr scenario.title levelNumber createdAt').lean()
       : []
     const candidate = a.candidateUserId ? await User.findById(a.candidateUserId).select('email status').lean() : null
+    const settings = await CoachSettings.getSettings()
+    const training = await trainingOf(a, settings)
+    const rule = trainingRule(settings)
     res.json({
       ...view(a),
       stageHistory: (a.stageHistory || []).map(h => ({ stage: h.stage, at: h.at, note: h.note, by: h.by?.displayName || h.by?.email || '' })),
       candidate: candidate ? { email: candidate.email, status: candidate.status } : null,
-      coach: coach.map(c => ({ _id: c._id, status: c.status, overall: c.result?.overall ?? null, band: c.result?.band || '', cefr: c.result?.cefr || '', scenario: c.scenario?.title || '', at: c.createdAt })),
+      coach: coach.map(c => ({ _id: c._id, status: c.status, overall: c.result?.overall ?? null, band: c.result?.band || '', cefr: c.result?.cefr || '', scenario: c.scenario?.title || '', levelNumber: c.levelNumber || null, at: c.createdAt })),
+      training: { ...training, rule: { levelsRequired: rule.levelsRequired, test: rule.test } },
     })
   } catch (err) { fail(res, err, 'Hiring application') }
 }
@@ -228,10 +244,20 @@ export async function moveStage(req, res) {
     if (!a) return res.status(404).json({ error: 'Not found' })
     if (a.stage === 'hired') return res.status(409).json({ error: 'Already hired' })
     const reopening = a.stage === 'rejected' && stage !== 'rejected'
+    // Past Training only once the English training is finished (or forced)
+    let early = ''
+    if (passesTraining(a.stage, stage)) {
+      const t = await trainingOf(a)
+      if (!t.complete) {
+        if (req.body.force !== true) return res.status(409).json({ code: 'training_incomplete', error: 'Their English training is not finished yet.', missing: t.missing })
+        early = 'Moved on before training was finished'
+      }
+    }
     if (a.stage !== stage) {
       a.stage = stage
       a.stageEnteredAt = new Date()
-      a.stageHistory.push({ stage, by: req.user._id, note: str(req.body.note, 500) || (reopening ? 'Reopened' : '') })
+      const note = str(req.body.note, 500) || (reopening ? 'Reopened' : '')
+      a.stageHistory.push({ stage, by: req.user._id, note: [note, early].filter(Boolean).join('. ') })
     }
     if (stage === 'rejected') a.rejectedReason = str(req.body.rejectedReason, 500)
     if (reopening) a.rejectedReason = ''
@@ -240,6 +266,8 @@ export async function moveStage(req, res) {
     // coach's AI quota); reopening the card switches it back on.
     if (stage === 'rejected') await setCandidateLogin(a, false)
     if (reopening) await setCandidateLogin(a, true)
+    // In Training with a login: the training test is given to them
+    if (stage === 'training') await ensureTrainingTest(a, { by: req.user })
     res.json(view(a.toObject()))
   } catch (err) { fail(res, err, 'Move application') }
 }
@@ -341,8 +369,8 @@ async function setCandidateLogin(app, on) {
   )
 }
 
-// POST /portal/hiring/:id/candidate-account — a login for the English Coach test.
-// The password is shown once.
+// POST /portal/hiring/:id/candidate-account — a login for the English Coach
+// training; the card moves to Training. The password is shown once.
 export async function createCandidateAccount(req, res) {
   try {
     if (!isId(req.params.id)) return res.status(404).json({ error: 'Not found' })
@@ -356,9 +384,15 @@ export async function createCandidateAccount(req, res) {
     const password = tempPassword()
     const user = await User.create({ email: a.email, password, displayName: a.name, phone: a.phone, roles: [role._id], status: 'active' })
     a.candidateUserId = user._id
-    if (a.stage !== 'test' && OPEN.includes(a.stage)) { a.stage = 'test'; a.stageEnteredAt = new Date(); a.stageHistory.push({ stage: 'test', by: req.user._id, note: 'English test login made' }) }
+    // From an earlier stage the card moves to Training; from Training on it stays
+    if (OPEN.indexOf(a.stage) < OPEN.indexOf('training')) {
+      a.stage = 'training'
+      a.stageEnteredAt = new Date()
+      a.stageHistory.push({ stage: 'training', by: req.user._id, note: 'English training login made' })
+    }
     await a.save()
-    await logActivity({ level: 'info', category: 'hiring', action: 'candidate_account', message: `English test login for ${a.name}`, req, meta: { applicationId: a._id, userId: user._id } }).catch(() => {})
+    await ensureTrainingTest(a, { by: req.user })
+    await logActivity({ level: 'info', category: 'hiring', action: 'candidate_account', message: `English training login for ${a.name}`, req, meta: { applicationId: a._id, userId: user._id } }).catch(() => {})
     res.status(201).json({ email: a.email, password, application: view(a.toObject()) })
   } catch (err) { fail(res, err, 'Candidate account') }
 }
@@ -378,6 +412,15 @@ export async function hire(req, res) {
     const wanted = str(req.body?.tutorId, 20).toUpperCase()
     if (wanted && (!/^[A-Z0-9-]{2,20}$/.test(wanted) || await TutorProfile.exists({ tutorId: wanted }))) {
       return res.status(400).json({ error: 'That tutor ID is not valid or already used' })
+    }
+
+    let early = false
+    if (passesTraining(a.stage, 'hired')) {
+      const t = await trainingOf(a)
+      if (!t.complete) {
+        if (req.body?.force !== true) return res.status(409).json({ code: 'training_incomplete', error: 'Their English training is not finished yet.', missing: t.missing })
+        early = true
+      }
     }
 
     let user = a.candidateUserId ? await User.findById(a.candidateUserId) : null
@@ -400,7 +443,7 @@ export async function hire(req, res) {
     await user.save()
     a.stage = 'hired'
     a.stageEnteredAt = new Date()
-    a.stageHistory.push({ stage: 'hired', by: req.user._id })
+    a.stageHistory.push({ stage: 'hired', by: req.user._id, ...(early && { note: 'Hired before training was finished' }) })
     a.hiredTutorId = tutor._id
     await a.save()
     await logActivity({ level: 'info', category: 'hiring', action: 'tutor_hired', message: `Hired ${a.name} as ${tutor.tutorId}`, req, meta: { applicationId: a._id, tutorId: tutor._id } }).catch(() => {})
@@ -409,6 +452,61 @@ export async function hire(req, res) {
     if (err?.code === 11000) return res.status(409).json({ error: 'That email or tutor ID is already in use' })
     fail(res, err, 'Hire')
   }
+}
+
+// ── What the Training stage asks for ──────────────────────────────────────
+
+async function trainingSettingsView(settings) {
+  const scenarios = await allScenarios(settings.scriptMode)
+  const ht = settings.hiringTraining || {}
+  const rule = trainingRule(settings)
+  return {
+    levelsRequired: Number.isInteger(ht.levelsRequired) ? ht.levelsRequired : 1,
+    levelsInUse: rule.levelsRequired,
+    levelsDefined: rule.levelsDefined,
+    test: rule.test,
+    // For the test picker (the same shape the English Coach's test forms use)
+    catalog: {
+      scenarios: pickable(scenarios),
+      difficulties: Object.fromEntries(Object.entries(DIFFICULTIES).map(([k, v]) => [k, { label: v.label }])),
+      durations: ALLOWED_DURATIONS,
+      levels: levelsView(settings.levels, scenarios),
+    },
+  }
+}
+
+// GET /portal/hiring/training-settings
+export async function getTrainingSettings(req, res) {
+  try {
+    res.json(await trainingSettingsView(await CoachSettings.getSettings()))
+  } catch (err) { fail(res, err, 'Training settings') }
+}
+
+// PUT /portal/hiring/training-settings { levelsRequired, test: null | { scenarioKey, difficulty, durationMin?, passScore? } }
+export async function saveTrainingSettings(req, res) {
+  try {
+    const b = req.body || {}
+    const settings = await CoachSettings.getSettings()
+    const n = Number(b.levelsRequired)
+    if (!Number.isInteger(n) || n < 0 || n > MAX_LEVELS) return res.status(400).json({ error: 'Choose how many English levels to finish (0 for none).' })
+    if (n > settings.levels.length) {
+      return res.status(400).json({ error: settings.levels.length ? `The English Coach has ${settings.levels.length} level${settings.levels.length === 1 ? '' : 's'}. Choose ${settings.levels.length} or fewer.` : 'The English Coach has no levels yet. Add them on its Levels tab first, or choose 0.' })
+    }
+    let test
+    if (b.test && typeof b.test === 'object') {
+      const { spec, error } = cleanTestSpec(b.test, await allScenarios(settings.scriptMode), { defaultPass: 60 })
+      if (error) return res.status(400).json({ error })
+      test = { scenarioKey: spec.scenarioKey, scenarioTitle: spec.scenarioTitle, difficulty: spec.difficulty, passScore: spec.passScore, ...(spec.durationMin && { durationMin: spec.durationMin }) }
+    }
+    settings.hiringTraining = { levelsRequired: n, test }
+    settings.markModified('hiringTraining')
+    settings.updatedBy = req.user._id
+    await settings.save()
+    // Candidates already in Training get the new test (or lose the old one)
+    const synced = await syncTrainingTests(settings, req.user)
+    await logActivity({ level: 'info', category: 'hiring', action: 'training_settings', message: `Hiring training: ${n} level${n === 1 ? '' : 's'}${test ? ` + "${test.scenarioTitle}"` : ''}`, req, meta: { levelsRequired: n, test: test?.scenarioKey || null, synced } }).catch(() => {})
+    res.json(await trainingSettingsView(settings))
+  } catch (err) { fail(res, err, 'Save training settings') }
 }
 
 // ── The daily "stuck" note ─────────────────────────────────────────────────

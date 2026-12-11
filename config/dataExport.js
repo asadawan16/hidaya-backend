@@ -30,6 +30,8 @@ import ReviseItem from '../models/ReviseItem.js'
 import LessonSettings from '../models/LessonSettings.js'
 import LearningWord from '../models/LearningWord.js'
 import RevisionItem from '../models/RevisionItem.js'
+import PortionRevision from '../models/PortionRevision.js'
+import LessonPlanRequest from '../models/LessonPlanRequest.js'
 import TutorApplication from '../models/TutorApplication.js'
 import TestDayPlan from '../models/TestDayPlan.js'
 import ParentReport from '../models/ParentReport.js'
@@ -110,6 +112,8 @@ export const EXPORT_COLLECTIONS = [
   { folder: 'academic', file: 'lesson-settings', label: 'Lesson settings', model: LessonSettings },
   { folder: 'people', file: 'tutor-applications', label: 'Tutor applications (hiring)', model: TutorApplication },
   { folder: 'academic', file: 'hifz-revision', label: 'Hifz revision ladder', model: RevisionItem },
+  { folder: 'academic', file: 'lesson-revision', label: 'Older lessons revision ladder', model: PortionRevision },
+  { folder: 'academic', file: 'lesson-plan-requests', label: 'Requests to change lesson length', model: LessonPlanRequest },
   { folder: 'academic', file: 'learning-words', label: 'Letter-joining game words', model: LearningWord },
   { folder: 'academic', file: 'learning-tests', label: 'Letter-joining test links', model: LearningTest },
   { folder: 'academic', file: 'learning-attempts', label: 'Letter-joining game results', model: LearningAttempt },

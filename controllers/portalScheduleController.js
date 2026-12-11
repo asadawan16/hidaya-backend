@@ -1204,7 +1204,11 @@ export async function autoCompleteOverrunSessions() {
 
     // A tutor can start up to 5 min early, so count from the later of the two;
     // and a class still going on in the video classroom is not over-running.
-    const liveCalls = await ClassCall.find({ sessionId: { $in: candidates.map(s => s._id) }, status: 'live' }).select('sessionId').lean()
+    // With the Google Meet backup on, classes run on Meet and a "live" call may
+    // only be one the video server can no longer close, so it protects nothing.
+    const { default: ClassroomSettings } = await import('../models/ClassroomSettings.js')
+    const backup = Boolean((await ClassroomSettings.findOne({ key: 'default' }).select('meetBackup').lean())?.meetBackup?.on)
+    const liveCalls = backup ? [] : await ClassCall.find({ sessionId: { $in: candidates.map(s => s._id) }, status: 'live' }).select('sessionId').lean()
     const live = new Set(liveCalls.map(c => String(c.sessionId)))
     const now = Date.now()
     const stuck = candidates.filter(s => {

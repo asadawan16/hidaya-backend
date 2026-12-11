@@ -10,7 +10,11 @@
 //     reopening it switches the login back on
 //   • the board: open cards + counts, stuck cards, search, who can read / manage
 //   • moving stages (history kept), rejecting with a reason, no moving a hired card
-//   • test marks; the English-test login (candidate role = English Coach only)
+//   • test marks; the English training login (candidate role = English Coach only)
+//   • the Training stage = English Coach training: its settings, the login
+//     moving a card to Training, the training test given, the badge, the
+//     gate before Test / Documents / Hire (and "move anyway"), the one-time
+//     "finished training" note to hiring managers
 //   • hiring: the test login becomes a tutor with a profile; hiring someone
 //     without one makes a new login; a used email is refused
 //   • the daily "waiting too long" note: once a day per person, never before 9 AM
@@ -26,6 +30,11 @@ import Role from '../models/Role.js'
 import TutorProfile from '../models/TutorProfile.js'
 import TutorApplication from '../models/TutorApplication.js'
 import Notification from '../models/Notification.js'
+import CoachSettings from '../models/CoachSettings.js'
+import CoachSession from '../models/CoachSession.js'
+import CoachAssignment from '../models/CoachAssignment.js'
+import { onSessionScored } from '../services/coachProgress.js'
+import { SCENARIO_KEYS } from '../config/coachScenarios.js'
 import { DEFAULT_ROLE_PERMISSIONS } from '../config/permissions.js'
 import { runHiringReminders, stuckInfo } from '../controllers/portalHiringController.js'
 import portalHiringRoutes from '../routes/portalHiringRoutes.js'
@@ -134,7 +143,7 @@ try {
 
   console.log('\nThe English test login, then hiring')
   r = await call(admin, 'POST', `/portal/hiring/${a1._id}/candidate-account`)
-  ok(r.status === 201 && r.data.email === 'ayesha@example.com' && /^Hid@[0-9a-f]{8}$/.test(r.data.password) && r.data.application.stage === 'test', 'a test login (password shown once); the card moves to Test', JSON.stringify(r.data).slice(0, 160))
+  ok(r.status === 201 && r.data.email === 'ayesha@example.com' && /^Hid@[0-9a-f]{8}$/.test(r.data.password) && r.data.application.stage === 'training', 'a training login (password shown once); the card moves to Training', JSON.stringify(r.data).slice(0, 160))
   const cand = await User.findOne({ email: 'ayesha@example.com' }).populate('roles').lean()
   ok(cand.roles.length === 1 && cand.roles[0].key === 'candidate' && cand.roles[0].permissions.join() === 'coach.practice', 'the candidate role holds only the English Coach')
   r = await call(admin, 'POST', `/portal/hiring/${a1._id}/candidate-account`)
@@ -179,6 +188,101 @@ try {
   ok(r.status === 200 && (await lateUser()).status === 'suspended', 'rejected again')
   r = await call(admin, 'GET', '/portal/hiring')
   ok(r.data.records.length === 0 && r.data.counts.hired === 2 && r.data.counts.rejected === 1, 'the open board is empty; counts keep the closed ones')
+
+  console.log('\nEnglish training (the Training stage)')
+  const CONV = SCENARIO_KEYS[0]
+  await CoachSettings.getSettings()
+  await CoachSettings.updateOne({ key: 'default' }, { $set: { levels: [
+    { title: 'Basics', items: [{ scenarioKey: CONV, difficulty: 'easy', passScore: 60 }] },
+    { title: 'More', items: [{ scenarioKey: CONV, difficulty: 'normal', passScore: 70 }] },
+  ] } })
+  const lvlItem = (await CoachSettings.getSettings()).levels[0].items[0]
+  r = await call(coord, 'GET', '/portal/hiring/training-settings')
+  ok(r.status === 200 && r.data.levelsRequired === 1 && r.data.levelsDefined === 2 && r.data.test === null && r.data.catalog.scenarios.some(s => s.key === CONV), 'readers see what training asks (1 level by default, no test)', JSON.stringify(r.data && { l: r.data.levelsRequired, d: r.data.levelsDefined }))
+  r = await call(coord, 'PUT', '/portal/hiring/training-settings', { levelsRequired: 0 })
+  ok(r.status === 403, 'only hiring managers change it')
+  r = await call(admin, 'PUT', '/portal/hiring/training-settings', { levelsRequired: 3 })
+  ok(r.status === 400 && /2 levels/.test(r.data.error), 'no more levels than the English Coach has', JSON.stringify(r.data))
+  r = await call(admin, 'PUT', '/portal/hiring/training-settings', { levelsRequired: 1, test: { scenarioKey: 'nope', difficulty: 'easy' } })
+  ok(r.status === 400, 'an unknown test is refused')
+  r = await call(admin, 'PUT', '/portal/hiring/training-settings', { levelsRequired: 1, test: { scenarioKey: CONV, difficulty: 'hard', passScore: 65 } })
+  ok(r.status === 200 && r.data.levelsInUse === 1 && r.data.test?.scenarioKey === CONV && r.data.test.passScore === 65, 'training = Level 1 + one test (pass 65)', JSON.stringify(r.data?.test))
+
+  r = await call(admin, 'POST', '/portal/hiring', { name: 'Sana Training', email: 'sana@example.com' })
+  const sana = r.data
+  await call(admin, 'POST', `/portal/hiring/${sana._id}/stage`, { stage: 'review' })
+  r = await call(admin, 'POST', `/portal/hiring/${sana._id}/candidate-account`)
+  ok(r.status === 201 && r.data.application.stage === 'training', 'a login made at Review moves the card to Training', JSON.stringify(r.data?.application?.stage))
+  const sanaUser = await User.findOne({ email: 'sana@example.com' }).lean()
+  const given = await CoachAssignment.find({ applicationId: sana._id }).lean()
+  ok(given.length === 1 && String(given[0].userId) === String(sanaUser._id) && given[0].difficulty === 'hard' && given[0].passScore === 65 && given[0].status === 'pending', 'the training test is given to them', JSON.stringify(given))
+  r = await call(admin, 'POST', `/portal/hiring/${sana._id}/stage`, { stage: 'interview' })
+  ok(r.status === 200 && r.data.stage === 'interview', 'moving back is never blocked')
+  r = await call(admin, 'POST', `/portal/hiring/${sana._id}/stage`, { stage: 'training' })
+  ok(r.status === 200 && await CoachAssignment.countDocuments({ applicationId: sana._id }) === 1, 'back into Training: still one training test')
+
+  r = await call(admin, 'GET', `/portal/hiring/${sana._id}`)
+  const tr = r.data.training
+  ok(tr && tr.hasLogin && tr.levelsRequired === 1 && tr.levelsDone === 0 && tr.currentLevel === 1 && !tr.complete && tr.missing.length === 2, 'the card says what is left (a level and a test)', JSON.stringify(tr))
+  ok(tr.assignments.length === 1 && tr.assignments[0].training && tr.assignments[0].passScore === 65 && tr.assignments[0].status === 'pending', 'and lists the test', JSON.stringify(tr?.assignments))
+  r = await call(admin, 'GET', '/portal/hiring')
+  let card = r.data.records.find(a => String(a._id) === String(sana._id))
+  ok(card?.training && !card.training.complete && card.training.label === '0 of 1 level done · 0 of 1 test passed', 'the board card shows a short badge', JSON.stringify(card?.training))
+  ok(!r.data.records.find(a => a.stage !== 'training' && a.training), 'only Training cards carry it')
+
+  r = await call(admin, 'POST', `/portal/hiring/${sana._id}/stage`, { stage: 'test' })
+  ok(r.status === 409 && r.data.code === 'training_incomplete' && r.data.missing.length === 2 && /Level 1/.test(r.data.missing[0]), 'moving on before training is done is refused, with what is missing', JSON.stringify(r.data))
+  r = await call(admin, 'POST', `/portal/hiring/${sana._id}/hire`)
+  ok(r.status === 409 && r.data.code === 'training_incomplete', 'so is hiring them')
+
+  const scored = (extra, difficulty, overall) => CoachSession.create({
+    userId: sanaUser._id, scenarioKey: CONV, difficulty, durationSec: 300, endsAt: new Date(), consentAt: new Date(),
+    status: 'scored', scoredAt: new Date(), result: { overall }, ...extra,
+  })
+  await onSessionScored(await scored({ levelItemId: lvlItem._id, levelNumber: 1 }, 'easy', 80))
+  r = await call(admin, 'GET', `/portal/hiring/${sana._id}`)
+  ok(r.data.training.levelsDone === 1 && r.data.training.missing.length === 1 && !r.data.training.complete, 'passing Level 1 leaves the test', JSON.stringify(r.data.training.missing))
+  ok(await Notification.countDocuments({ type: 'hiring_training_done' }) === 0, 'no "finished" note yet')
+  await onSessionScored(await scored({ assignmentId: given[0]._id }, 'hard', 50))
+  r = await call(admin, 'GET', `/portal/hiring/${sana._id}`)
+  ok(!r.data.training.complete && r.data.training.assignments[0].bestScore === 50 && /best so far 50/.test(r.data.training.missing[0]), 'a 50 on a 65 test is not a pass', JSON.stringify(r.data.training.missing))
+  const passing = await scored({ assignmentId: given[0]._id }, 'hard', 72)
+  await onSessionScored(passing)
+  ok(await Notification.countDocuments({ type: 'hiring_training_done', userId: admin._id }) === 1, 'passing the test finishes training: hiring managers are told')
+  ok(await Notification.countDocuments({ type: 'hiring_training_done', userId: coord._id }) === 0, 'readers are not')
+  const doneNote = await Notification.findOne({ type: 'hiring_training_done', userId: admin._id }).lean()
+  ok(doneNote.payload?.applicationId === String(sana._id) && /Sana Training/.test(doneNote.title), 'the note opens the card', JSON.stringify(doneNote))
+  await onSessionScored(passing)
+  await onSessionScored(await scored({ levelItemId: lvlItem._id, levelNumber: 1 }, 'easy', 90))
+  ok(await Notification.countDocuments({ type: 'hiring_training_done' }) === 1, 'only once')
+  r = await call(admin, 'GET', '/portal/hiring')
+  card = r.data.records.find(a => String(a._id) === String(sana._id))
+  ok(card?.training?.complete && card.training.label === 'Training done', 'the badge says training is done', JSON.stringify(card?.training))
+  r = await call(admin, 'POST', `/portal/hiring/${sana._id}/stage`, { stage: 'test' })
+  ok(r.status === 200 && r.data.stage === 'test', 'then the card moves on to Test')
+
+  r = await call(admin, 'POST', '/portal/hiring', { name: 'Omar Early', email: 'omar@example.com' })
+  const omar = r.data
+  await call(admin, 'POST', `/portal/hiring/${omar._id}/stage`, { stage: 'interview' })
+  r = await call(admin, 'POST', `/portal/hiring/${omar._id}/stage`, { stage: 'documents' })
+  ok(r.status === 409 && r.data.missing.some(m => /login/.test(m)), 'skipping Training is refused too (no login yet)', JSON.stringify(r.data))
+  r = await call(admin, 'POST', `/portal/hiring/${omar._id}/stage`, { stage: 'documents', force: true, note: 'Experienced' })
+  ok(r.status === 200 && r.data.stage === 'documents', 'a hiring manager can move them anyway')
+  r = await call(admin, 'GET', `/portal/hiring/${omar._id}`)
+  ok(r.data.stageHistory.at(-1).note === 'Experienced. Moved on before training was finished', 'the history says it moved on early', JSON.stringify(r.data.stageHistory.at(-1)))
+
+  r = await call(admin, 'POST', '/portal/hiring', { name: 'Zara Later', email: 'zara@example.com' })
+  const zara = r.data
+  await call(admin, 'POST', `/portal/hiring/${zara._id}/candidate-account`)
+  ok(await CoachAssignment.countDocuments({ applicationId: zara._id, status: 'pending' }) === 1, 'Zara gets the training test')
+  r = await call(admin, 'PUT', '/portal/hiring/training-settings', { levelsRequired: 0, test: null })
+  ok(r.status === 200 && r.data.test === null && r.data.levelsInUse === 0, 'training can ask for nothing')
+  ok(await CoachAssignment.countDocuments({ applicationId: zara._id }) === 0, 'an unstarted training test is taken back')
+  ok(await CoachAssignment.countDocuments({ applicationId: sana._id, status: 'completed' }) === 1, 'a passed one stays')
+  r = await call(admin, 'GET', `/portal/hiring/${zara._id}`)
+  ok(r.data.training.complete && r.data.training.missing.length === 0, 'with nothing asked, training is complete')
+  r = await call(admin, 'POST', `/portal/hiring/${zara._id}/hire`)
+  ok(r.status === 201, 'and they can be hired straight from Training')
 
   console.log('\nThe daily note')
   const stuck = await TutorApplication.create({ name: 'Waiting Long', stage: 'review', stageEnteredAt: new Date(Date.parse('2026-12-02T06:00:00Z') - 10 * DAY) })
