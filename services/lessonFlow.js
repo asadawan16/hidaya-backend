@@ -33,18 +33,18 @@ const surahName = (n) => SURAH_NAMES[n - 1]?.[1] || `Surah ${n}`
 const MAX_MISTAKES = 300
 const MISTAKE_KINDS = ['letter', 'harakat', 'madd', 'tajweed', 'memory']
 
-/** "Al-Baqarah 1–5", "Al-Baqarah 286 – Aal-E-Imran 3", "Qaida 4 · page 1 · lines 2–3". */
+/** "Al-Baqarah 1 to 5", "Al-Baqarah 286 to Aal-E-Imran 3", "Qaida 4 · page 1 · lines 2 to 3" (no dashes: Dec 2026). */
 export function refLabel(ref) {
   if (!ref) return ''
   if (ref.kind === 'quran') {
     const s = ref.surah, e = ref.surahTo || ref.surah
     const a = ref.ayahFrom, b = ref.ayahTo || ref.ayahFrom
-    if (e !== s) return `${surahName(s)} ${a} – ${surahName(e)} ${b}`
-    return `${surahName(s)} ${a}${b !== a ? `–${b}` : ''}`
+    if (e !== s) return `${surahName(s)} ${a} to ${surahName(e)} ${b}`
+    return `${surahName(s)} ${a}${b !== a ? ` to ${b}` : ''}`
   }
   if (ref.kind === 'qaida') {
     const l = qaidaLesson(ref.qaidaLesson)
-    const lines = ref.lineFrom ? ` · line${ref.lineTo && ref.lineTo !== ref.lineFrom ? `s ${ref.lineFrom}–${ref.lineTo}` : ` ${ref.lineFrom}`}` : ''
+    const lines = ref.lineFrom ? ` · line${ref.lineTo && ref.lineTo !== ref.lineFrom ? `s ${ref.lineFrom} to ${ref.lineTo}` : ` ${ref.lineFrom}`}` : ''
     return `Qaida ${ref.qaidaLesson}${l ? ` (${l.title})` : ''}${ref.qaidaPage ? ` · page ${ref.qaidaPage}` : ''}${lines}`
   }
   return ''

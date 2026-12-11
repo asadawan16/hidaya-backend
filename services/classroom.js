@@ -246,7 +246,11 @@ export async function joinSession(sessionId, who) {
     identity = `${IDENTITY_PREFIX.student}${student._id}`
     name = firstName(student.name) || student.name
     const mode = state.settings.lobby
-    lobby = mode === 'everyone' || (mode === 'links' && who.via === 'link')
+    // Dec 2026 (client): at class time the student goes straight in, nobody
+    // has to let them in. The waiting room only holds someone who comes early
+    // (they are let in by themselves at the start: autoAdmitAtStart).
+    const early = Boolean(win) && now < win.startMs
+    lobby = early && (mode === 'everyone' || (mode === 'links' && who.via === 'link'))
   } else if (who.kind === 'tester') {
     identity = `${IDENTITY_PREFIX.tester}${who.user._id}`
     name = who.user.displayName || 'Test teacher'
@@ -781,6 +785,9 @@ const ALERT_COPY = {
   tutor_late: { title: 'Student waiting for the tutor', feature: 'attendance' },
   student_absent: { title: 'Student did not join', feature: 'attendance' },
   student_left: { title: 'Student left early', feature: 'attendance' },
+  // Dec 2026: the tutor isn't in the class a few minutes after it started,
+  // whether or not the student came (tutor_late is the "student is waiting" one).
+  tutor_absent: { title: 'Tutor has not joined', feature: 'attendance' },
 }
 const ALERT_COOLDOWN_MS = { crying: 3 * 60_000, teacher_silent: 5 * 60_000 }
 
@@ -817,14 +824,59 @@ export async function raiseAlert(callOrId, { kind, at = new Date(), identity = '
   ])
   const who = `${student?.name || 'Student'}${student?.rollNo ? ` (${student.rollNo})` : ''} with ${tutor?.name || 'their tutor'}`
   const body = alertBody(kind, who, { durationSec, score })
-  const payload = { callId: String(call._id), sessionId: String(call.sessionId), kind, alertId: String(alert._id) }
-  const monitors = await usersWithPermission('classroom.monitor')
-  for (const u of monitors) {
-    await createNotification({ userId: u._id, type: 'classroom_alert', title: copy.title, body, payload })
+  await tellMonitors({
+    title: copy.title, body, at,
+    payload: {
+      callId: String(call._id), sessionId: String(call.sessionId), kind, alertId: String(alert._id),
+      tutorId: String(call.tutorId), tutorName: tutor?.name || '', studentName: student?.name || '', rollNo: student?.rollNo || '',
+    },
+  })
+  return alert
+}
+
+/**
+ * Tell everyone who monitors classes: a `classroom_alert` notification each
+ * (the pop-up stack on every portal page reads them) and the live board ping.
+ */
+async function tellMonitors({ title, body, payload, at = new Date() }) {
+  const full = { ...payload, title, at: new Date(at).toISOString() }
+  for (const u of await usersWithPermission('classroom.monitor')) {
+    await createNotification({ userId: u._id, type: 'classroom_alert', title, body, payload: full })
   }
   const ns = getPortalNamespace()
-  if (ns) ns.to('classroom-monitor').emit('classroom_alert', { ...payload, title: copy.title, body, at })
-  return alert
+  if (ns) ns.to('classroom-monitor').emit('classroom_alert', { ...full, body })
+}
+
+/**
+ * The tutor hasn't joined `tutorLate` minutes after the start (Dec 2026).
+ * Works for classes nobody has joined yet (no call record): claimed on the
+ * session, so it is sent once. Skipped when "student is waiting" already went.
+ */
+async function maybeTutorAbsent(session, call, { now, tutorLate }) {
+  if (session.status !== 'scheduled' || call?.tutorFirstJoinedAt || call?.attendance?.tutorLateAlertedAt) return
+  const t = sessionTimes(session)
+  if (!t || now < t.startMs + tutorLate * 60_000 || now > t.endMs) return
+  const claimed = await ClassSession.updateOne({ _id: session._id, classroomTutorAbsentAt: null }, { $set: { classroomTutorAbsentAt: new Date(now) } })
+  if (!claimed.modifiedCount) return
+  const [student, tutor] = await Promise.all([
+    Student.findById(session.studentId).select('name rollNo').lean(),
+    TutorProfile.findById(session.tutorId).select('name').lean(),
+  ])
+  const who = `${student?.name || 'Student'}${student?.rollNo ? ` (${student.rollNo})` : ''} with ${tutor?.name || 'their tutor'}`
+  const mins = Math.max(1, Math.round((now - t.startMs) / 60_000))
+  if (call) {
+    call.alerts.push({ kind: 'tutor_absent', at: new Date(now) })
+    await call.save()
+  }
+  await tellMonitors({
+    title: ALERT_COPY.tutor_absent.title,
+    body: `${who}: the class started ${mins} min ago and the tutor has not joined.`,
+    at: new Date(now),
+    payload: {
+      ...(call ? { callId: String(call._id) } : {}), sessionId: String(session._id), kind: 'tutor_absent',
+      tutorId: String(session.tutorId), tutorName: tutor?.name || '', studentName: student?.name || '', rollNo: student?.rollNo || '',
+    },
+  })
 }
 
 function alertBody(kind, who, { durationSec } = {}) {
@@ -1213,8 +1265,9 @@ async function attendanceSweep(state) {
 
   for (const session of sessions) {
     const row = byId.get(String(session._id))
-    if (!row) continue
-    await withRoomLock(row.roomName, () => sweepOne(session._id, row._id, { now, lateAfter, missedAfter, tutorLate }))
+    if (row) await withRoomLock(row.roomName, () => sweepOne(session._id, row._id, { now, lateAfter, missedAfter, tutorLate }))
+    const fresh = row ? await ClassCall.findById(row._id) : null
+    await maybeTutorAbsent(await ClassSession.findById(session._id), fresh, { now, tutorLate }).catch(err => console.error('[classroom] tutor absent:', err.message))
   }
 }
 
@@ -1229,6 +1282,7 @@ async function sweepOne(sessionId, callId, { now, lateAfter, missedAfter, tutorL
     const studentIn = call.participants.some(p => p.kind === 'student' && p.intervals.some(i => !i.leftAt))
 
     if (session.status === 'scheduled' && tutorIn) await maybeStartSession(call)
+    if (now >= t.startMs) await autoAdmitAtStart(call)
 
     // Never joined, the tutor did, and it's past the missed mark → missed.
     if (!call.studentFirstJoinedAt && call.tutorFirstJoinedAt && now >= t.startMs + missedAfter * 60_000 && !session.attendance) {
@@ -1264,6 +1318,25 @@ async function sweepOne(sessionId, callId, { now, lateAfter, missedAfter, tutorL
       }
     }
   }
+}
+
+/** Students who came early and are still in the waiting room are let in at the start (Dec 2026). */
+async function autoAdmitAtStart(call) {
+  const waiting = call.participants.filter(p => p.kind === 'student' && !p.admittedAt && p.intervals.some(i => !i.leftAt))
+  if (!waiting.length) return
+  for (const p of waiting) {
+    try {
+      await livekit.admitParticipant(call.roomName, p.identity, { kind: p.kind, via: p.via, lobby: false, monitor: false })
+    } catch (err) {
+      console.error('[classroom] auto admit:', err.message)
+      continue
+    }
+    p.admittedAt = new Date()
+    const open = p.intervals.find(i => !i.leftAt)
+    if (open && !open.admittedAt) open.admittedAt = p.admittedAt
+  }
+  await call.save()
+  pingMonitors(call)
 }
 
 // "Student left early": gone at least this long, and left at least this long

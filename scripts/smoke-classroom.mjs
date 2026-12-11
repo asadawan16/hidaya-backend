@@ -162,7 +162,8 @@ try {
   const mkSession = (student, offsetMin, t = tutor) => ClassSession.create({ studentId: student._id, tutorId: t._id, status: 'scheduled', ...pktSlot(offsetMin) })
   const sNow = await mkSession(ahmed, -2) // started 2 min ago
   const sLate = await mkSession(sara, -9) // started 9 min ago
-  const sLink = await mkSession(omar, -1)
+  // Starts in 4 min: Omar comes early, so he waits (at class time students go straight in).
+  const sLink = await mkSession(omar, 4)
   const sMissed = await mkSession(zain, -20)
   const sWaiting = await mkSession(hana, -7)
   const sFuture = await mkSession(ahmed, 120)
@@ -630,7 +631,7 @@ try {
   const lina = await mkStudent('HID508', 'Lina Noor')
   await StudentLessonState.create({ studentId: lina._id, plan: { setupAt: new Date() } })
   await StudentClassLink.create({ student: lina._id, studentName: lina.name, rollNo: 'HID508', token: 'hid508', url: 'https://meet.google.com/lina-link' })
-  const sLina = await mkSession(lina, -3)
+  const sLina = await mkSession(lina, 4) // early: the waiting room
   const linaT = await http('POST', `/portal/classroom/sessions/${sLina._id}/join`, { user: tUser })
   const linaJ = await http('POST', '/class-links/student/hid508/classroom/join')
   ok(linaJ.data.lobby === true, '(Lina waits in the waiting room)')
@@ -641,6 +642,35 @@ try {
   ac = await ClassCall.findOne({ roomName: linaT.data.room }).lean()
   ok(ac.attendance.studentMinutes === 0 && ac.attendance.tutorMinutes >= 4, "never admitted → 0 minutes in class (the tutor's still count)", ac.attendance)
   ok(!(await ClassSession.findById(sLina._id).lean()).computedDuration, '…and no class duration from the waiting room')
+  // Dec 2026: at class time a link joiner goes straight in; one who came early is let in at the start.
+  const nida = await mkStudent('HID591', 'Nida Ali')
+  await StudentLessonState.create({ studentId: nida._id, plan: { setupAt: new Date() } })
+  await StudentClassLink.create({ student: nida._id, studentName: nida.name, rollNo: 'HID591', token: 'hid591', url: 'https://meet.google.com/nida-link' })
+  const sNida = await mkSession(nida, -1)
+  const nidaJ = await http('POST', '/class-links/student/hid591/classroom/join')
+  ok(nidaJ.status === 200 && nidaJ.data.lobby === false && claims(nidaJ.data.token).video.canPublish === true, 'at class time a link joiner goes straight in, no asking', nidaJ.data)
+  await ClassSession.updateOne({ _id: sNida._id }, { $set: pktSlot(4) })
+  const early = await http('POST', '/class-links/student/hid591/classroom/join')
+  ok(early.data.lobby === true, 'before the start the same link waits in the waiting room')
+  await hook('participant_joined', early.data.room, `student:${nida._id}`)
+  await ClassSession.updateOne({ _id: sNida._id }, { $set: pktSlot(-1) })
+  await runClassroomJobs()
+  const nidaCall = await ClassCall.findOne({ roomName: early.data.room }).lean()
+  const np = nidaCall.participants.find(p => p.identity === `student:${nida._id}`)
+  const upN = lkCalls('updateParticipant').filter(x => x[2] === `student:${nida._id}`).at(-1)
+  ok(np?.admittedAt && upN?.[3]?.permission?.canPublish === true, 'the class starts → the early student is let in by themselves', { np, upN })
+
+  // Dec 2026: nobody joined at all and the tutor is late → "Tutor has not joined", once, with names for the pop-up.
+  const rafi = await mkStudent('HID592', 'Rafi Khan')
+  const sRafi = await mkSession(rafi, -8)
+  await Notification.deleteMany({ type: 'classroom_alert' })
+  await runClassroomJobs()
+  await runClassroomJobs()
+  const absent = await Notification.find({ type: 'classroom_alert', 'payload.kind': 'tutor_absent', 'payload.sessionId': String(sRafi._id) }).lean()
+  const monitorsN = new Set(absent.map(n => String(n.userId)))
+  ok(absent.length > 0 && absent.every(n => n.payload.tutorName === 'Sana Tutor' && n.payload.studentName === 'Rafi Khan' && n.title === 'Tutor has not joined'), 'tutor not in 8 min after the start (nobody joined) → "Tutor has not joined" to the monitors, with names', absent[0])
+  ok(monitorsN.size === absent.length && monitorsN.has(String(qcm._id)), 'sent once per monitor (a second run sends nothing more)', absent.length)
+
   ok(minutesPresent(admittedIntervals([{ joinedAt: new Date(0), leftAt: new Date(10 * 60_000), waiting: true, admittedAt: new Date(4 * 60_000) }, { joinedAt: new Date(20 * 60_000), leftAt: new Date(25 * 60_000) }])) === 11, 'admitted after 4 min of a 10-min visit + a 5-min visit = 11 min')
 
   // Back-to-back classes: the student link goes to the one on now.

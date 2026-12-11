@@ -44,7 +44,7 @@ const participantSchema = new mongoose.Schema({
 }, { _id: false })
 
 const alertSchema = new mongoose.Schema({
-  kind: { type: String, enum: ['crying', 'teacher_silent', 'tutor_late', 'student_absent', 'student_left', 'contact_number'], required: true },
+  kind: { type: String, enum: ['crying', 'teacher_silent', 'tutor_late', 'student_absent', 'student_left', 'contact_number', 'tutor_absent'], required: true },
   at: { type: Date, required: true },
   identity: { type: String, default: '' },
   score: { type: Number },

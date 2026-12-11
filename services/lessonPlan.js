@@ -372,7 +372,7 @@ export async function suggestPlan(studentId) {
       nazra: { on: labels.has('nazra') || (sawQuran && !hasHifz), perLesson: median(quranSizes) || 5, start: nazraStart, order: 'mushaf', unit: 'ayahs' },
       hifz: { on: hasHifz, perLesson: 3, start: state?.hifz?.surah ? nextInOrder('reverse_surahs', state.hifz.surah, state.hifz.ayah) : null, order: 'reverse_surahs', unit: 'ayahs' },
     },
-    lastLessons: entries.slice(0, 3).map(e => ({ date: e.date, text: (e.items || []).map(i => i.ayah || [i.fromUnit, i.toUnit].filter(Boolean).join(' to ')).filter(Boolean).join(', ') || e.customText || '' })),
+    lastLessons: entries.slice(0, 3).map(e => ({ date: e.date, text: ((e.items || []).map(i => i.ayah || [i.fromUnit, i.toUnit].filter(Boolean).join(' to ')).filter(Boolean).join(', ') || e.customText || '').replace(/\s*[–—]\s*/g, ' to ') })),
   }
 }
 

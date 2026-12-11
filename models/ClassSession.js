@@ -46,6 +46,8 @@ const classSessionSchema = new mongoose.Schema({
   // joined — reopened if they turn up late), a job, or oversight. Absent on
   // classes that were never missed and on rows from before the field.
   missedBy: { type: String, enum: ['tutor', 'classroom', 'job', 'oversight'] },
+  // Dec 2026: when the classroom told the monitors the tutor hadn't joined (sent once).
+  classroomTutorAbsentAt: { type: Date },
   // Phase 2 (A8): why it was missed — only `student_absent` counts against the
   // student — and whether a job marked it rather than a person.
   missedReason: { type: String, enum: ['student_absent', 'tutor_absent', 'not_started', 'student_leave'] },
