@@ -20,6 +20,8 @@ export const ALLOWED_ORIGINS = [
   'https://www.hidaya.online',
   'https://qurantutornow.com',
   'https://www.qurantutornow.com',
+  // Staging: the latest frontend on Vercel, for client demos against this API
+  'https://hidaya-iota.vercel.app',
   // Local development (Vite dev + preview, both projects)
   'http://localhost:5173',
   'http://localhost:5174',
