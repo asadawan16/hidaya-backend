@@ -195,6 +195,20 @@ try {
 
   r = await call(sendClassReminder, { ...req, params: { sessionId: String(later._id) } })
   ok(r.status === 409 && r.body.block === 'not_yet', 'send before the class time is refused')
+
+  // Dec 2026 (client): only once the student is 3 minutes late, and not once they are here.
+  const justStarted = await ClassSession.create({ studentId: hamza._id, tutorId: tutorA._id, ...sessionAt(-1), status: 'started' })
+  const arrived = await ClassSession.create({ studentId: aisha._id, tutorId: tutorA._id, ...sessionAt(-5), status: 'started', attendance: 'on_time' })
+  r = await call(getReminderState, { ...req, query: { sessionIds: [justStarted, arrived].map(x => x._id).join(',') } })
+  const js = r.body.sessions[justStarted._id], ar = r.body.sessions[arrived._id]
+  const startOf = (x) => Date.parse(`${x.date.toISOString().slice(0, 10)}T${x.scheduledStart}:00+05:00`)
+  ok(!js.canSend && js.block === 'not_yet' && js.opensAt === startOf(justStarted) + 3 * 60_000, '1 minute in: not yet, the button opens 3 minutes after the start', js)
+  ok(!ar.canSend && ar.block === 'student_here', 'the student has joined: no reminder', ar)
+  r = await call(sendClassReminder, { ...req, params: { sessionId: String(justStarted._id) } })
+  ok(r.status === 409 && r.body.block === 'not_yet', 'sending 1 minute in is refused')
+  r = await call(sendClassReminder, { ...req, params: { sessionId: String(arrived._id) } })
+  ok(r.status === 409 && r.body.block === 'student_here', 'sending once the student is here is refused')
+  await ClassSession.deleteMany({ _id: { $in: [justStarted._id, arrived._id] } })
   r = await call(sendClassReminder, { ...req, params: { sessionId: String(others._id) } })
   ok(r.status === 403, "send for another tutor's class is refused")
   r = await call(sendClassReminder, { ...req, params: { sessionId: String(finished._id) } })
@@ -203,9 +217,9 @@ try {
 
   // ── Numbers ───────────────────────────────────────────────────────────────
   console.log('\nRecipients')
-  const sNo = await ClassSession.create({ studentId: noNumber._id, tutorId: tutorA._id, ...sessionAt(-1) })
-  const sUk = await ClassSession.create({ studentId: ukLocal._id, tutorId: tutorA._id, ...sessionAt(-1) })
-  const sLeave = await ClassSession.create({ studentId: onLeave._id, tutorId: tutorA._id, ...sessionAt(-1) })
+  const sNo = await ClassSession.create({ studentId: noNumber._id, tutorId: tutorA._id, ...sessionAt(-4) })
+  const sUk = await ClassSession.create({ studentId: ukLocal._id, tutorId: tutorA._id, ...sessionAt(-4) })
+  const sLeave = await ClassSession.create({ studentId: onLeave._id, tutorId: tutorA._id, ...sessionAt(-4) })
   r = await call(getReminderState, { ...req, query: { sessionIds: [sNo, sUk, sLeave].map(s => s._id).join(',') } })
   ok(r.body.sessions[sNo._id].block === 'no_number', 'no number on file')
   ok(r.body.sessions[sUk._id].block === 'invalid_number', 'a UK local number is not guessed')

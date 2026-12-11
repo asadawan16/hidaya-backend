@@ -36,6 +36,10 @@ import { plainFailure } from '../utils/whatsappErrors.js'
 const REMINDER_PERM = 'whatsapp.reminder'
 const PKT_OFFSET_MIN = 5 * 60 // Asia/Karachi is UTC+5 all year
 const EARLY_TOLERANCE_MS = 60_000 // a device clock a minute fast shouldn't be refused
+// Dec 2026 (client): the reminder can only go 3 minutes after the class
+// starts, and only while the student hasn't arrived, so tutors can't send it
+// out of habit at the start. Still once per class (ClassReminder is unique).
+export const SEND_AFTER_MS = 3 * 60_000
 const CLAIM_STALE_MS = 2 * 60_000
 const MAX_SESSION_IDS = 100
 const ACADEMY_NAME = 'Hidaya Online'
@@ -128,7 +132,8 @@ async function reminderAvailability() {
 // ── Can THIS class be reminded right now? ───────────────────────────────────
 const BLOCK_MESSAGE = {
   class_over: 'This class is over, so its reminder can no longer be sent.',
-  not_yet: 'The reminder can be sent once the class time arrives.',
+  not_yet: 'The reminder can be sent if the student has not joined 3 minutes after the class starts.',
+  student_here: 'The student has joined, so no reminder is needed.',
   student_inactive: 'This student is on leave or has left, so no reminder is sent.',
   no_number: 'There is no WhatsApp number on file for this student. Ask the office to add one.',
   invalid_number: "The student's WhatsApp number on file isn't in international format. Ask the office to correct it.",
@@ -139,7 +144,9 @@ function assess(session, now) {
   const win = classWindow(session)
   if (!win) return { block: 'no_time', win: null }
   if (session.status === 'completed' || session.status === 'missed' || now >= win.closesAt) return { block: 'class_over', win }
-  if (now < win.opensAt - EARLY_TOLERANCE_MS) return { block: 'not_yet', win }
+  if (now < win.opensAt + SEND_AFTER_MS - EARLY_TOLERANCE_MS) return { block: 'not_yet', win }
+  // The classroom (or the tutor) recorded the student as here.
+  if (['on_time', 'late'].includes(session.attendance) || session.actualStudentJoinTime) return { block: 'student_here', win }
   const student = session.studentId
   if (!student || student.status === 'leave' || student.status === 'left') return { block: 'student_inactive', win }
   const { recipient, reason } = resolveStudentRecipient(student)
@@ -152,7 +159,8 @@ function assess(session, now) {
 function tutorView(session, reminder, delivery, now) {
   const { block, win, recipient } = assess(session, now)
   const view = {
-    opensAt: win?.opensAt ?? null,
+    // When the button can first be used (3 minutes after the start).
+    opensAt: win ? win.opensAt + SEND_AFTER_MS : null,
     closesAt: win?.closesAt ?? null,
     state: 'none',
     canSend: false,
@@ -222,7 +230,7 @@ export async function getReminderState(req, res) {
 
     // Only the caller's own classes come back; anyone else's are simply absent
     const sessions = await ClassSession.find({ _id: { $in: ids }, tutorId })
-      .select('studentId tutorId date scheduledStart scheduledEnd status')
+      .select('studentId tutorId date scheduledStart scheduledEnd status attendance actualStudentJoinTime')
       .populate('studentId', STUDENT_FIELDS)
       .lean()
     const lookup = await remindersFor(sessions)
