@@ -91,6 +91,15 @@ const classroomSettingsSchema = new mongoose.Schema({
     enabled: { type: Boolean, default: true },
   },
 
+  // Class audio recordings (Dec 2026): the AI worker mixes the tutor's and the
+  // student's microphones and uploads one file per class to storage
+  // (config/recordingStore.js). Off until switched on; deleted after
+  // retentionDays (services/classRecordings.js#purgeExpiredRecordings).
+  recording: {
+    enabled: { type: Boolean, default: false },
+    retentionDays: { type: Number, default: 30, min: 1, max: 30 },
+  },
+
   updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true })
 

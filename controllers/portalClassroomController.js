@@ -11,12 +11,14 @@ import { entitledCatalog, entitledFeatures, livekitConfigured, aiSecret, VIDEO_P
 import {
   loadState, joinSession, tutorInRollout, sessionTimes, joinWindow, ClassroomError,
   generateSummary, finishCall, pingMonitors, msPresent, minutesPresent, usersWithPermission, rankForNow,
-  meetBackupOn, setMeetBackup,
+  meetBackupOn, setMeetBackup, joinWall,
 } from '../services/classroom.js'
 import * as livekit from '../services/livekit.js'
 import { isTesterFor } from '../services/testDay.js'
 import { currentShiftDate } from './portalScheduleController.js'
 import { logActivity } from '../utils/activityLogger.js'
+import { recordingStore } from '../config/recordingStore.js'
+import { listRecordings as listRecordingRows, recordingUrl, recordingsView, applyRetention } from '../services/classRecordings.js'
 
 /**
  * Portal side of the video classroom (/api/portal/classroom). The rules live in
@@ -187,6 +189,16 @@ export async function join(req, res) {
     }
     res.json(out)
   } catch (err) { fail(res, err, 'Could not open the classroom') }
+}
+
+// POST /sessions/:id/wall — a hidden, listen-only connection for the QC class
+// wall. Not a listen-in: never seen, never counted as QC time (joinWall).
+export async function wallJoin(req, res) {
+  try {
+    const state = await requireOn(res); if (!state) return
+    if (!state.features.monitor || !canListen(req)) return res.status(403).json({ error: 'You can not listen in to classes', code: 'no_listen' })
+    res.json(await joinWall(req.params.id, req.user))
+  } catch (err) { fail(res, err, 'Could not open the class') }
 }
 
 // ── Monitoring ─────────────────────────────────────────────────────────────
@@ -418,7 +430,10 @@ export async function getCall(req, res) {
       student: { id: String(call.studentId?._id || ''), name: call.studentId?.name || '', rollNo: call.studentId?.rollNo || '' },
       tutor: { id: String(call.tutorId?._id || ''), name: call.tutorId?.name || '' },
       session: session ? { status: session.status, attendance: session.attendance || '', track: session.slotId?.track || '', notes: session.notes || '', computedDuration: session.computedDuration ?? null } : null,
-      features: { attendance: !!f.attendance, transcript: !!f.transcript, summary: !!f.summary, talk_time: !!f.talk_time, cry_alert: !!f.cry_alert, silence_alert: !!f.silence_alert },
+      features: { attendance: !!f.attendance, transcript: !!f.transcript, summary: !!f.summary, talk_time: !!f.talk_time, cry_alert: !!f.cry_alert, silence_alert: !!f.silence_alert, recording: !!f.ai?.record },
+      // The recording's parts (never a link: Play asks /recordings/:callId/:partId/url).
+      // Only listeners (classroom.listen) hear class recordings.
+      recordings: f.ai?.record && req.userPermissions?.has('classroom.listen') ? recordingsView(call) : null,
       // The tutor's own report never shows a supervisor's unseen listening —
       // per visit, since one listener may be hidden one time and visible the next.
       participants: call.participants
@@ -512,6 +527,7 @@ function settingsView(s) {
     summary: o.summary,
     monitor: { idleMinutes: o.monitor?.idleMinutes ?? 5, sirenAfterMinutes: o.monitor?.sirenAfterMinutes ?? 0 },
     whisper: { enabled: o.whisper?.enabled !== false },
+    recording: { enabled: Boolean(o.recording?.enabled), retentionDays: o.recording?.retentionDays ?? 30, storageReady: recordingStore().configured() },
     updatedAt: o.updatedAt,
   }
 }
@@ -585,12 +601,27 @@ export async function updateSettings(req, res) {
     }
     if (ent.has('summary') && typeof b.summary?.enabled === 'boolean') s.summary.enabled = b.summary.enabled
     if (ent.has('whisper') && typeof b.whisper?.enabled === 'boolean') s.whisper.enabled = b.whisper.enabled
+    let retentionCut = null
+    if (ent.has('recording') && b.recording) {
+      if (!s.recording) s.recording = {}
+      if (b.recording.enabled === true && !recordingStore().configured()) {
+        return res.status(400).json({ error: 'Recording storage is not set up on the server yet. Ask your developer.', code: 'no_storage' })
+      }
+      if (typeof b.recording.enabled === 'boolean') s.recording.enabled = b.recording.enabled
+      const days = int(b.recording.retentionDays, 1, 30)
+      if (days != null) {
+        if (days < (s.recording.retentionDays ?? 30)) retentionCut = days
+        s.recording.retentionDays = days
+      }
+    }
     if (ent.has('monitor') && b.monitor) {
       const idle = int(b.monitor.idleMinutes, 1, 30); if (idle != null) s.monitor.idleMinutes = idle
       const siren = int(b.monitor.sirenAfterMinutes, 0, 30); if (siren != null) s.monitor.sirenAfterMinutes = siren
     }
     s.updatedBy = req.user._id
     await s.save()
+    // A shorter keep time applies to recordings already kept, too.
+    if (retentionCut) await applyRetention(retentionCut)
     await logActivity({ level: 'info', category: 'classroom', action: 'classroom_settings', message: `Classroom settings changed by ${req.user.displayName || req.user.email}`, req })
     req.params = {}
     return getSettings(req, res)
@@ -685,5 +716,27 @@ export async function qcMembers(req, res) {
     if (!(req.userPermissions?.has('tutor.update') || isManager(req))) return res.status(403).json({ error: 'Not allowed' })
     const users = await usersWithPermission('classroom.monitor')
     res.json(users.map(u => ({ id: String(u._id), name: u.displayName || 'User' })).sort((a, b) => a.name.localeCompare(b.name)))
+  } catch (err) { fail(res, err) }
+}
+
+// ── Recordings (Dec 2026) ──────────────────────────────────────────────────
+// Listeners only (classroom.listen). Links are signed per Play, never stored.
+
+// GET /recordings?from&to&q&tutorId&page
+export async function listRecordings(req, res) {
+  try {
+    const state = await requireOn(res); if (!state) return
+    if (!entitledFeatures().has('recording')) return res.status(404).json({ error: 'Not found' })
+    const { from, to, q, tutorId, page } = req.query
+    res.json(await listRecordingRows({ from, to, q, tutorId, page }))
+  } catch (err) { fail(res, err) }
+}
+
+// GET /recordings/:callId/:partId/url
+export async function getRecordingUrl(req, res) {
+  try {
+    const state = await requireOn(res); if (!state) return
+    if (!entitledFeatures().has('recording')) return res.status(404).json({ error: 'Not found' })
+    res.json(await recordingUrl(req.params.callId, req.params.partId))
   } catch (err) { fail(res, err) }
 }

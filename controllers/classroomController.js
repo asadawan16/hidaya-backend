@@ -6,6 +6,7 @@ import {
 } from '../services/classroom.js'
 import { receiveWebhook } from '../services/livekit.js'
 import StudentClassLink from '../models/StudentClassLink.js'
+import { uploadUrl, recordingDone } from '../services/classRecordings.js'
 
 /**
  * The classroom's server-to-server and in-room endpoints (/api/classroom), and
@@ -68,6 +69,26 @@ export async function aiEvents(req, res) {
     const events = Array.isArray(req.body?.events) ? req.body.events : []
     if (!room.startsWith('cls_')) return res.status(400).json({ error: 'room required' })
     res.json(await ingestAiEvents(room, events))
+  } catch (err) { fail(res, err) }
+}
+
+// POST /api/classroom/ai/recording/upload-url  { roomName, seconds, bytes } → { url, key }
+export async function aiRecordingUploadUrl(req, res) {
+  if (!aiAuthorised(req)) return res.status(401).json({ error: 'Unauthorised' })
+  if (!entitledFeatures().has('recording')) return res.status(404).json({ error: 'Not found' })
+  try {
+    const b = req.body || {}
+    res.json(await uploadUrl(b.roomName, { seconds: b.seconds, bytes: b.bytes }))
+  } catch (err) { fail(res, err) }
+}
+
+// POST /api/classroom/ai/recording/done  { roomName, key, seconds, bytes }
+export async function aiRecordingDone(req, res) {
+  if (!aiAuthorised(req)) return res.status(401).json({ error: 'Unauthorised' })
+  if (!entitledFeatures().has('recording')) return res.status(404).json({ error: 'Not found' })
+  try {
+    const b = req.body || {}
+    res.json(await recordingDone(b.roomName, { key: b.key, seconds: b.seconds, bytes: b.bytes }))
   } catch (err) { fail(res, err) }
 }
 

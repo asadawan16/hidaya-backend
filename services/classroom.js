@@ -15,6 +15,7 @@ import {
 import * as livekit from './livekit.js'
 import { createNotification } from '../controllers/portalNotificationController.js'
 import { getPortalNamespace, emitToLiveBoard, emitToUser } from '../config/socket.js'
+import { recordingStore } from '../config/recordingStore.js'
 import { tzDateInfo, currentShiftDate } from '../controllers/portalScheduleController.js'
 import { chat as aiChat } from './coachAi.js'
 import { markMissed, refreshMissedStreak, CLEAR_MISSED, classWhen } from '../utils/sessionMissed.js'
@@ -142,8 +143,12 @@ function aiInstructions(features, settings) {
     talk: Boolean(features.talk_time),
     silence: features.silence_alert ? { minutes: settings.silenceAlert?.minutes ?? 3 } : null,
     cry: features.cry_alert ? (CRY_SENSITIVITY[settings.cryAlert?.sensitivity] || CRY_SENSITIVITY.medium) : null,
+    // Class audio recording (services/classRecordings.js): the worker mixes the
+    // microphones and uploads one file when the class ends. Only with its own
+    // storage set up, so nobody is told "recorded" when nothing would be kept.
+    record: Boolean(features.recording) && recordingStore().configured(),
   }
-  return (ai.transcript || ai.talk || ai.silence || ai.cry) ? ai : null
+  return (ai.transcript || ai.talk || ai.silence || ai.cry || ai.record) ? ai : null
 }
 
 function roomMetadata(call, session, names) {
@@ -346,6 +351,29 @@ export async function joinSession(sessionId, who) {
   }
 }
 
+// The QC class wall (Dec 2026): one hidden, listen-only connection per running
+// class, like the Class Wall extension did for Meet. Its identity `wall:<userId>`
+// is unknown to kindOfIdentity, so webhooks and the reconcile ignore it: no
+// participant record, never "seen", never QC listening minutes, no idle sign-out.
+// The full listen-in (obs:<userId>) stays the way to be counted.
+export const WALL_PREFIX = 'wall:'
+
+export async function joinWall(sessionId, user) {
+  const state = await loadState()
+  if (!state.on) throw new ClassroomError('classroom_off', 'The classroom is not switched on', 404)
+  if (!state.configured) throw new ClassroomError('not_configured', 'The video server is not set up yet', 503)
+  if (!/^[a-f0-9]{24}$/i.test(String(sessionId))) throw new ClassroomError('not_found', 'Class not found', 404)
+  const call = await ClassCall.findOne({ sessionId }).select('roomName status').lean()
+  if (!call || call.status !== 'live') throw new ClassroomError('not_live', 'This class is not live', 409)
+  const identity = `${WALL_PREFIX}${user._id}`
+  const token = await livekit.mintToken({
+    identity, name: user.displayName || 'Quality control', room: call.roomName,
+    metadata: { kind: 'wall', hidden: true, monitor: false, userId: String(user._id) },
+    canPublish: false, canSubscribe: true, canPublishData: false, hidden: true,
+  })
+  return { url: livekitConfig().url, token, identity, room: call.roomName, callId: String(call._id) }
+}
+
 function fallbackUrlOf(session) {
   return session.slotId?.meetLink || session.tutorId?.meetLink || ''
 }
@@ -358,7 +386,9 @@ function clientFeatures(f = {}, settings) {
     captions: Boolean(f.ai?.captions),
     // Shown as a badge in the room: families and tutors are told the class is
     // being analysed, never left to find out.
-    aiMonitoring: Boolean(f.ai),
+    aiMonitoring: Boolean(f.ai && (f.ai.transcript || f.ai.talk || f.ai.silence || f.ai.cry)),
+    // "This class is recorded for quality checks" on the join page and in the call.
+    recording: Boolean(f.ai?.record),
     whisper: Boolean(f.whisper && settings.whisper?.enabled !== false),
   }
 }
@@ -785,10 +815,10 @@ const ALERT_COPY = {
   tutor_late: { title: 'Student waiting for the tutor', feature: 'attendance' },
   student_absent: { title: 'Student did not join', feature: 'attendance' },
   student_left: { title: 'Student left early', feature: 'attendance' },
-  // Dec 2026: the tutor isn't in the class a few minutes after it started,
-  // whether or not the student came (tutor_late is the "student is waiting" one).
-  tutor_absent: { title: 'Tutor has not joined', feature: 'attendance' },
 }
+// Kept on the class record but never sent to monitors (client, 12 Dec 2026): a
+// student who didn't come may be on leave, so it is not worth a pop-up.
+const QUIET_ALERTS = new Set(['student_absent'])
 const ALERT_COOLDOWN_MS = { crying: 3 * 60_000, teacher_silent: 5 * 60_000 }
 
 /**
@@ -818,6 +848,8 @@ export async function raiseAlert(callOrId, { kind, at = new Date(), identity = '
   await call.save()
   const alert = call.alerts[call.alerts.length - 1]
 
+  if (QUIET_ALERTS.has(kind)) return alert
+
   const [student, tutor] = await Promise.all([
     Student.findById(call.studentId).select('name rollNo').lean(),
     TutorProfile.findById(call.tutorId).select('name').lean(),
@@ -845,38 +877,6 @@ async function tellMonitors({ title, body, payload, at = new Date() }) {
   }
   const ns = getPortalNamespace()
   if (ns) ns.to('classroom-monitor').emit('classroom_alert', { ...full, body })
-}
-
-/**
- * The tutor hasn't joined `tutorLate` minutes after the start (Dec 2026).
- * Works for classes nobody has joined yet (no call record): claimed on the
- * session, so it is sent once. Skipped when "student is waiting" already went.
- */
-async function maybeTutorAbsent(session, call, { now, tutorLate }) {
-  if (session.status !== 'scheduled' || call?.tutorFirstJoinedAt || call?.attendance?.tutorLateAlertedAt) return
-  const t = sessionTimes(session)
-  if (!t || now < t.startMs + tutorLate * 60_000 || now > t.endMs) return
-  const claimed = await ClassSession.updateOne({ _id: session._id, classroomTutorAbsentAt: null }, { $set: { classroomTutorAbsentAt: new Date(now) } })
-  if (!claimed.modifiedCount) return
-  const [student, tutor] = await Promise.all([
-    Student.findById(session.studentId).select('name rollNo').lean(),
-    TutorProfile.findById(session.tutorId).select('name').lean(),
-  ])
-  const who = `${student?.name || 'Student'}${student?.rollNo ? ` (${student.rollNo})` : ''} with ${tutor?.name || 'their tutor'}`
-  const mins = Math.max(1, Math.round((now - t.startMs) / 60_000))
-  if (call) {
-    call.alerts.push({ kind: 'tutor_absent', at: new Date(now) })
-    await call.save()
-  }
-  await tellMonitors({
-    title: ALERT_COPY.tutor_absent.title,
-    body: `${who}: the class started ${mins} min ago and the tutor has not joined.`,
-    at: new Date(now),
-    payload: {
-      ...(call ? { callId: String(call._id) } : {}), sessionId: String(session._id), kind: 'tutor_absent',
-      tutorId: String(session.tutorId), tutorName: tutor?.name || '', studentName: student?.name || '', rollNo: student?.rollNo || '',
-    },
-  })
 }
 
 function alertBody(kind, who, { durationSec } = {}) {
@@ -1265,9 +1265,10 @@ async function attendanceSweep(state) {
 
   for (const session of sessions) {
     const row = byId.get(String(session._id))
+    // No call yet = nobody joined: no alert (client, 12 Dec 2026: the student may
+    // be on leave or the tutor moved to another class). "Student waiting for the
+    // tutor" is still raised in sweepOne.
     if (row) await withRoomLock(row.roomName, () => sweepOne(session._id, row._id, { now, lateAfter, missedAfter, tutorLate }))
-    const fresh = row ? await ClassCall.findById(row._id) : null
-    await maybeTutorAbsent(await ClassSession.findById(session._id), fresh, { now, tutorLate }).catch(err => console.error('[classroom] tutor absent:', err.message))
   }
 }
 

@@ -28,13 +28,14 @@ export const CLASSROOM_FEATURES = [
   { key: 'cry_alert', label: 'Crying alert', group: 'ai', requires: ['classroom'], description: 'Listens for a child crying in the student\'s audio and alerts admins.' },
   { key: 'talk_time', label: 'Talk time', group: 'ai', requires: ['classroom'], description: 'How much the tutor and the student each spoke, and the longest silence, on every class report.' },
   { key: 'transcript', label: 'Class transcript', group: 'ai', requires: ['classroom'], description: 'Who said what, with times, on the class report; optional live captions in the room.' },
+  { key: 'recording', label: 'Class recordings', group: 'ai', requires: ['classroom'], description: "The tutor's and the student's voices are recorded for quality checks and kept for up to 30 days. Everyone is told on the join page and in the class." },
   { key: 'summary', label: 'AI class summary', group: 'ai', requires: ['classroom', 'transcript'], description: 'A short write-up after each class: what was covered, how the student took part, what to follow up.' },
 ]
 
 export const FEATURE_KEYS = CLASSROOM_FEATURES.map(f => f.key)
 
 // The features the AI worker runs (it is told per room, in the room metadata).
-export const AI_FEATURE_KEYS = ['silence_alert', 'cry_alert', 'talk_time', 'transcript']
+export const AI_FEATURE_KEYS = ['silence_alert', 'cry_alert', 'talk_time', 'transcript', 'recording']
 
 /**
  * The paid-for list, from the environment. Read on every call (it is a few
@@ -94,6 +95,7 @@ const SETTING_FOR = {
   talk_time: 'talkTime.enabled',
   transcript: 'transcript.enabled',
   summary: 'summary.enabled',
+  recording: 'recording.enabled',
 }
 
 function readPath(obj, path) {

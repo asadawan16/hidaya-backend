@@ -167,6 +167,27 @@ try {
   ok(pl.ref.ayahFrom === 14 && pl.ref.ayahTo === 18, 'stopped early at 13 → the next lesson starts at 14', pl)
   ok(next.plan.setup && next.plan.subjects.nazra.on && !next.plan.subjects.qaida.on, 'nextLesson carries the setup')
 
+  console.log('\nThe tutor reads as far as the student can; the place only goes forward')
+  const zara = await Student.create({ rollNo: 'HID605', name: 'Zara Forward', status: 'active', courseLabels: ['nazra'] })
+  r = await http('PUT', `/portal/lessons/plan/${zara._id}`, { user: tUser, body: { subjects: { nazra: { on: true, perLesson: 5, start: { surah: 1, ayah: 1 } } } } })
+  ok(r.status === 200, 'Zara: Nazra, usually 5 ayahs, from Al-Fatihah 1')
+  let zp = (await nextLesson(zara._id)).planned.find(p => p.subject === 'nazra')
+  // Read much further than usual: Al-Fatihah 1 to Al-Baqarah 12.
+  await saveLesson(zara._id, tutor._id, [{ subject: 'nazra', ref: { kind: 'quran', surah: 1, ayahFrom: 1, surahTo: 2, ayahTo: 12 }, quality: 'good' }])
+  zp = (await nextLesson(zara._id)).planned.find(p => p.subject === 'nazra')
+  ok(zp.ref.surah === 2 && zp.ref.ayahFrom === 13 && zp.ref.ayahTo === 17 && !zp.repeat, 'a longer lesson moves the place further: next starts at Al-Baqarah 13 (5 suggested)', zp)
+  // An earlier, shorter portion logged later never moves the place back.
+  await saveLesson(zara._id, tutor._id, [{ subject: 'nazra', ref: { kind: 'quran', surah: 2, ayahFrom: 1, ayahTo: 4 }, quality: 'good' }])
+  zp = (await nextLesson(zara._id)).planned.find(p => p.subject === 'nazra')
+  ok(zp.ref.surah === 2 && zp.ref.ayahFrom === 13, 'an earlier portion logged later does not move it backwards', zp)
+  // A Not good lesson still repeats; reading the repeat further moves the place on.
+  await saveLesson(zara._id, tutor._id, [{ subject: 'nazra', ref: { kind: 'quran', surah: 2, ayahFrom: 13, ayahTo: 20 }, quality: 'not_good' }])
+  zp = (await nextLesson(zara._id)).planned.find(p => p.subject === 'nazra')
+  ok(zp.repeat && zp.ref.ayahFrom === 13 && zp.ref.ayahTo === 20, 'Not good → the same (longer) lesson again', zp)
+  await saveLesson(zara._id, tutor._id, [{ subject: 'nazra', ref: { kind: 'quran', surah: 2, ayahFrom: 13, ayahTo: 25 }, quality: 'good' }])
+  zp = (await nextLesson(zara._id)).planned.find(p => p.subject === 'nazra')
+  ok(!zp.repeat && zp.ref.ayahFrom === 26, 'the repeat was read on to 25 → the next lesson starts at 26', zp)
+
   console.log('\nRevision: the last three lessons and the older-lesson ladder')
   const rv = next.revision.find(x => x.subject === 'nazra')
   ok(rv && rv.recent.length === 3, 'three recent lessons to read again', rv)

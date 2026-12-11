@@ -343,10 +343,11 @@ try {
   ok(call.attendance.outcome === 'missed' && call.alerts.some(a => a.kind === 'student_absent'), 'call records the outcome and an alert')
   ok(await Notification.countDocuments({ userId: tUser._id, type: 'session_missed' }) === 1, 'tutor notified of the missed class')
   ok(lkCalls('sendData').some(x => x[1] === missedJoin.data.room && x[2].outcome === 'missed'), 'the room is told (tutor sees "marked missed")')
-  ok(await Notification.countDocuments({ type: 'classroom_alert', userId: qcm._id }) >= 1, 'monitors alerted')
+  ok(await Notification.countDocuments({ type: 'classroom_alert', 'payload.kind': 'student_absent' }) === 0, 'monitors get NO pop-up for a student who did not come (client, 12 Dec): it stays on the board only')
 
   call = await ClassCall.findOne({ sessionId: sWaiting._id }).lean()
   ok(call.alerts.some(a => a.kind === 'tutor_late') && call.attendance.tutorLateAlertedAt, 'Hana waiting, tutor absent 7 min → tutor_late alert')
+  ok(await Notification.countDocuments({ type: 'classroom_alert', 'payload.kind': 'tutor_late', userId: qcm._id }) === 1, 'student waiting for the tutor still pops up for the monitors')
   ok(await Notification.countDocuments({ userId: tUser._id, type: 'classroom_waiting' }) === 1, 'tutor told their student is waiting')
   await runClassroomJobs()
   ok(await Notification.countDocuments({ userId: tUser._id, type: 'classroom_waiting' }) === 1, 'the waiting alert is sent once')
@@ -416,6 +417,22 @@ try {
   call = await ClassCall.findOne({ roomName: lateTutor.data.room }).lean()
   ok(call.participants.filter(p => ['tutor', 'student'].includes(p.kind)).every(p => p.intervals.some(i => !i.leftAt)), 'media server down → nobody is marked as having left')
 
+  console.log('\nQC class wall')
+  r = await http('POST', `/portal/classroom/sessions/${sNow._id}/wall`, { user: admin })
+  const wc = r.status === 200 ? claims(r.data.token) : {}
+  ok(r.status === 200 && r.data.identity === `wall:${admin._id}` && r.data.room === room, 'wall: a listener with classroom.listen gets a wall connection', r.data)
+  ok(wc.video?.hidden === true && wc.video?.canPublish === false && wc.video?.canPublishData === false && wc.video?.canSubscribe === true, 'wall token: hidden, listen only, no data', wc.video)
+  await hook('participant_joined', room, `wall:${admin._id}`)
+  call = await ClassCall.findOne({ roomName: room }).lean()
+  ok(!call.participants.some(p => p.identity.startsWith('wall:')), 'a wall connection is not recorded on the call, so it is never seen or QC time')
+  r = await http('POST', `/portal/classroom/sessions/${sNow._id}/wall`, { user: coord })
+  ok(r.status === 403, 'wall: a board-only coordinator is refused')
+  r = await http('POST', `/portal/classroom/sessions/${sNow._id}/wall`, { user: tUser })
+  ok(r.status === 403, 'wall: a tutor is refused')
+  r = await http('POST', `/portal/classroom/sessions/${sOther._id}/wall`, { user: admin })
+  ok(r.status === 409 && r.data.code === 'not_live', 'wall: a class with no live call is refused', r.data)
+  await hook('participant_left', room, `wall:${admin._id}`)
+
   console.log('\nThe room closes')
   await hook('participant_left', room, `student:${ahmed._id}`)
   await hook('room_finished', room)
@@ -471,7 +488,7 @@ try {
   process.env.CLASSROOM_FEATURES = 'all'
   await http('PUT', '/portal/classroom/settings', { user: admin, body: { cryAlert: { sensitivity: 'high' }, silenceAlert: { minutes: 4 }, transcript: { liveCaptions: true } } })
   r = await http('GET', '/portal/classroom/settings', { user: admin })
-  ok(r.data.catalog.length === 9 && r.data.settings.cryAlert.sensitivity === 'high', 'all nine features listed; switch now saved')
+  ok(r.data.catalog.length === 10 && r.data.settings.cryAlert.sensitivity === 'high', 'all ten features listed (recording too); switch now saved')
   // A call created before the AI was paid for keeps its snapshot.
   r = await ai(room, [{ type: 'transcript', chunkId: 'x1', identity: `tutor:${tutor._id}`, text: 'hello', at: Date.now() }])
   ok(r.status === 200 && r.data.lines === 0, 'an older call without transcript ignores transcript events')
@@ -660,16 +677,13 @@ try {
   const upN = lkCalls('updateParticipant').filter(x => x[2] === `student:${nida._id}`).at(-1)
   ok(np?.admittedAt && upN?.[3]?.permission?.canPublish === true, 'the class starts → the early student is let in by themselves', { np, upN })
 
-  // Dec 2026: nobody joined at all and the tutor is late → "Tutor has not joined", once, with names for the pop-up.
+  // 12 Dec 2026 (client): nobody joined at all → no alert of any kind (the student may be on leave, the tutor moved).
   const rafi = await mkStudent('HID592', 'Rafi Khan')
   const sRafi = await mkSession(rafi, -8)
   await Notification.deleteMany({ type: 'classroom_alert' })
   await runClassroomJobs()
   await runClassroomJobs()
-  const absent = await Notification.find({ type: 'classroom_alert', 'payload.kind': 'tutor_absent', 'payload.sessionId': String(sRafi._id) }).lean()
-  const monitorsN = new Set(absent.map(n => String(n.userId)))
-  ok(absent.length > 0 && absent.every(n => n.payload.tutorName === 'Sana Tutor' && n.payload.studentName === 'Rafi Khan' && n.title === 'Tutor has not joined'), 'tutor not in 8 min after the start (nobody joined) → "Tutor has not joined" to the monitors, with names', absent[0])
-  ok(monitorsN.size === absent.length && monitorsN.has(String(qcm._id)), 'sent once per monitor (a second run sends nothing more)', absent.length)
+  ok(await Notification.countDocuments({ type: 'classroom_alert', 'payload.sessionId': String(sRafi._id) }) === 0, 'nobody joined 8 min after the start → no alert to the monitors')
 
   ok(minutesPresent(admittedIntervals([{ joinedAt: new Date(0), leftAt: new Date(10 * 60_000), waiting: true, admittedAt: new Date(4 * 60_000) }, { joinedAt: new Date(20 * 60_000), leftAt: new Date(25 * 60_000) }])) === 11, 'admitted after 4 min of a 10-min visit + a 5-min visit = 11 min')
 

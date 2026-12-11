@@ -79,6 +79,7 @@ import portalClassroomRoutes from './routes/portalClassroomRoutes.js'
 import classroomRoutes from './routes/classroomRoutes.js'
 import { webhook as classroomWebhook } from './controllers/classroomController.js'
 import { runClassroomJobs } from './services/classroom.js'
+import { purgeExpiredRecordings } from './services/classRecordings.js'
 import { runAutoMissed } from './services/autoMissed.js'
 import { runRiskSweep } from './services/studentRisk.js'
 import { isAllowedOrigin } from './config/sites.js'
@@ -335,6 +336,11 @@ server.listen(PORT, () => {
   // the classroom is entitled (CLASSROOM_FEATURES) and switched on.
   setTimeout(runClassroomJobs, 45 * 1000)
   setInterval(runClassroomJobs, 60 * 1000)
+
+  // Class recordings past their keep time (at most 30 days) are deleted from
+  // storage. Hourly; runs even if the classroom is switched off later.
+  setTimeout(purgeExpiredRecordings, 5 * 60 * 1000)
+  setInterval(purgeExpiredRecordings, 60 * 60 * 1000)
 
   // Classes nobody started or completed, 3 h after their end → missed
   // (not_started / tutor_absent / student_leave). Every 10 min; a no-op until

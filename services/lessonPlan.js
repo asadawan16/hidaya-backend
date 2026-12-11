@@ -18,10 +18,12 @@ import { createNotification } from '../controllers/portalNotificationController.
  * The lesson setup (Dec 2026 client feedback). On a student's first class the
  * tutor sets, per reading subject (Qaida, Nazra, Hifz), how much is read per
  * lesson (Qaida lines, Quran ayahs) and where the student starts. From then on
- * every lesson is worked out here — the next portion after where the student
- * is, or the same portion again when it was graded Not good / Not learnt or
- * marked "Repeat next class". The amount changes only through `lesson.plan`
- * holders (directly, or by approving a tutor's request).
+ * every lesson STARTS here — after the furthest the student has read, or the
+ * same portion again when it was graded Not good / Not learnt or marked
+ * "Repeat next class". The amount is only the usual one (the pre-filled end and
+ * the forecast's pace): the tutor reads on as far as the student can and marks
+ * where it ended. It changes through `lesson.plan` holders (directly, or by
+ * approving a tutor's request).
  *
  * Revision for every student: the last three lessons are read again in each
  * class, and older Nazra/Qaida portions come back on the ladder
@@ -106,6 +108,17 @@ export function qaidaPortion(start, count) {
   return { kind: 'qaida', qaidaLesson: lesson.n, qaidaPage: start.page || 1, lineFrom: from, lineTo: Math.min(lines.length, from + count - 1) }
 }
 
+/** How far along the reading order a position is (bigger = further); -1 if unknown. */
+export function positionRank(subject, order, pos) {
+  if (!pos) return -1
+  if (subject === 'qaida') {
+    const i = QAIDA_LESSONS.findIndex(l => l.n === pos.lesson)
+    return i < 0 ? -1 : i * 1e6 + (pos.page || 1) * 1e3 + (pos.line || 0)
+  }
+  const i = (SEQ[order] || SEQ.mushaf).indexOf(pos.surah)
+  return i < 0 ? -1 : i * 1e3 + (pos.ayah || 0)
+}
+
 /** Where a portion ends, as a position. */
 export function endOf(ref) {
   if (ref?.kind === 'quran') return { surah: ref.surahTo || ref.surah, ayah: ref.ayahTo || ref.ayahFrom }
@@ -176,17 +189,27 @@ export async function plannedFor(studentId, subject, p) {
     const reason = lastItem.repeatNext ? 'repeat_next' : lastItem.quality
     return { ...base, ref, label: portionLabel(ref), repeat: true, reason }
   }
-  // Where the student is: the end of the newest new portion since the setup, else the setup's start.
-  const fresh = await lessonEntries(studentId, subject, { since: p.startAt, limit: 1, newOnly: true })
-  const newest = fresh[0] ? [...fresh[0].items].reverse().find(it => isLessonItem(it, subject) && !it.repeat && it.ref) : null
+  // Where the student is (Dec 2026, client): the furthest any lesson has
+  // reached since the setup. The tutor teaches as much as the student can, so
+  // lessons only go forward: a shorter or earlier portion logged later never
+  // moves the place back, and a repeat moves it only if it was read further.
+  const fresh = await lessonEntries(studentId, subject, { since: p.startAt, limit: 12 })
+  let furthest = null, best = -1
+  for (const e of fresh) {
+    for (const it of e.items) {
+      if (!isLessonItem(it, subject) || !it.ref) continue
+      const end = endOf(it.ref)
+      const rank = positionRank(subject, base.order, end)
+      if (rank > best) { best = rank; furthest = end }
+    }
+  }
   let start
-  if (newest) {
-    const end = endOf(newest.ref)
-    start = subject === 'qaida' ? nextQaidaLine(end) : nextInOrder(base.order, end.surah, end.ayah)
+  if (furthest) {
+    start = subject === 'qaida' ? nextQaidaLine(furthest) : nextInOrder(base.order, furthest.surah, furthest.ayah)
   } else {
     start = p.start
   }
-  if (!start || (subject === 'qaida' ? !start.lesson : !start.surah)) return { ...base, done: Boolean(newest), ref: null, label: '' }
+  if (!start || (subject === 'qaida' ? !start.lesson : !start.surah)) return { ...base, done: Boolean(furthest), ref: null, label: '' }
   const ref = subject === 'qaida' ? qaidaPortion(start, p.perLesson) : quranPortion(subject, base.order, start, p.perLesson)
   return { ...base, ref, label: portionLabel(ref), done: !ref }
 }

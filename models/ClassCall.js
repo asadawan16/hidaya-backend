@@ -153,6 +153,20 @@ const classCallSchema = new mongoose.Schema({
     word: String,
   }],
 
+  // Class audio recordings (Dec 2026), one part per time the AI worker was in
+  // the room (usually one). The file is in storage under `key`; links to it are
+  // signed when someone presses Play and never stored. Past `expiresAt` the file
+  // is deleted and the part kept as `deleted`, so the report can say so.
+  recordings: [{
+    key: { type: String, required: true },
+    seconds: { type: Number, default: 0 },
+    bytes: { type: Number, default: 0 },
+    at: { type: Date, default: Date.now },
+    expiresAt: { type: Date },
+    status: { type: String, enum: ['ready', 'deleted'], default: 'ready' },
+    deletedAt: { type: Date },
+  }],
+
   // Last time the AI worker sent anything — the board shows "AI on" from it.
   aiSeenAt: { type: Date },
 }, { timestamps: true })
@@ -161,5 +175,7 @@ classCallSchema.index({ status: 1, scheduledAt: -1 })
 classCallSchema.index({ tutorId: 1, scheduledAt: -1 })
 classCallSchema.index({ studentId: 1, scheduledAt: -1 })
 classCallSchema.index({ scheduledAt: -1 })
+// The recordings list and the retention job.
+classCallSchema.index({ 'recordings.status': 1, 'recordings.expiresAt': 1 }, { sparse: true })
 
 export default mongoose.model('ClassCall', classCallSchema)
