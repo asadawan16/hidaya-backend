@@ -247,6 +247,9 @@ try {
   ok(lJoin.data.fallbackUrl === 'https://meet.google.com/omar-link', 'link joiner\'s fallback is their own page link')
   r = await http('GET', '/class-links/student/hid503/classroom')
   ok(r.data.available && r.data.open && r.data.sessionId === String(sLink._id), 'student page sees the class now')
+  // 12 Dec 2026: an OLD cached copy of the page forwards to `url`, so the API points it at the classroom page.
+  r = await http('GET', '/class-links/student/hid503')
+  ok(/\/my-class\/hid503\/class$/.test(r.data.url || ''), "the page's own url points at the classroom page while the class is in it (old cached pages follow it)", r.data.url)
 
   const obs = await http('POST', `/portal/classroom/sessions/${sNow._id}/join`, { user: qcm, body: { mode: 'listen' } })
   c = claims(obs.data.token)
@@ -374,6 +377,8 @@ try {
   await ClassSession.updateOne({ _id: sLate._id }, { $set: { status: 'completed' } })
   r = await http('GET', '/class-links/student/hid502/classroom')
   ok(r.data.available === false, 'a student with a Meet tutor too keeps the usual link when no classroom class is on', r.data)
+  r = await http('GET', '/class-links/student/hid502')
+  ok(r.data.url === 'https://meet.google.com/sara-link', '…and the page still gets the Meet link', r.data.url)
   await ClassSession.updateOne({ _id: sLate._id }, { $set: { status: 'started' } })
   await ClassSession.updateOne({ _id: sMissed._id }, { $set: { status: 'started' } })
 

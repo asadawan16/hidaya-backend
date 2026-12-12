@@ -1,4 +1,7 @@
 import ClassLink from '../models/ClassLink.js'
+import { entitledFeatures } from '../config/classroom.js'
+import { isAllowedOrigin } from '../config/sites.js'
+import { loadState, currentClassroomSessionFor, studentInClassroomOnly } from '../services/classroom.js'
 import ClassLinkSettings from '../models/ClassLinkSettings.js'
 import StudentClassLink from '../models/StudentClassLink.js'
 import '../models/Student.js'
@@ -159,6 +162,32 @@ async function findByToken(token) {
     .lean()
 }
 
+/**
+ * Where the page should send this student: the portal classroom page when
+ * their class is in the video classroom, else null (their meeting link).
+ *
+ * Why the API decides (12 Dec 2026, go-live): Hostinger served the pages with
+ * a 7-day browser cache, so families who opened their link the week before
+ * still run the OLD page, which forwards to whatever `url` says. Pointing `url`
+ * at the classroom page brings those old copies into the classroom too. The
+ * current page asks /classroom itself and only uses `url` as a fallback.
+ */
+async function classroomPageFor(link, token, req) {
+  try {
+    if (!entitledFeatures().has('classroom') || !link.student) return null
+    const state = await loadState()
+    if (!state.on || !state.configured || state.settings?.meetBackup?.on) return null
+    const studentId = link.student._id || link.student
+    const inRoom = (await currentClassroomSessionFor(studentId, state)) || (await studentInClassroomOnly(studentId, state))
+    if (!inRoom) return null
+    const origin = isAllowedOrigin(req.get('origin')) ? req.get('origin') : (process.env.FRONTEND_URL || 'https://hidaya.online')
+    return `${String(origin).replace(/\/$/, '')}/my-class/${encodeURIComponent(token)}/class`
+  } catch (err) {
+    console.error('[class links] classroom check:', err.message)
+    return null
+  }
+}
+
 export async function getPublicStudentClassLink(req, res) {
   try {
     const token = String(req.params.token || '').trim()
@@ -174,6 +203,7 @@ export async function getPublicStudentClassLink(req, res) {
       return res.json({ found: true, active: false, firstName: firstNameOf(link.studentName) })
     }
 
+    const classroomUrl = await classroomPageFor(link, token, req)
     res.json({
       found: true,
       active: true,
@@ -183,7 +213,7 @@ export async function getPublicStudentClassLink(req, res) {
       // Shown on the card so the page confirms whose it is — the same roll
       // number that now addresses it in the URL.
       rollNo: link.rollNo || '',
-      url: link.url,
+      url: classroomUrl || link.url,
       label: link.label || '',
       tutorName: link.tutorName || '',
       platform: link.platform || 'other',
