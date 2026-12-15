@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import { needsSetup } from './lessonPlan.js'
 import ClassCall from '../models/ClassCall.js'
 import ClassSession from '../models/ClassSession.js'
@@ -365,7 +366,10 @@ export async function joinWall(sessionId, user) {
   if (!/^[a-f0-9]{24}$/i.test(String(sessionId))) throw new ClassroomError('not_found', 'Class not found', 404)
   const call = await ClassCall.findOne({ sessionId }).select('roomName status').lean()
   if (!call || call.status !== 'live') throw new ClassroomError('not_live', 'This class is not live', 409)
-  const identity = `${WALL_PREFIX}${user._id}`
+  // One identity per connection (a random tail): with `wall:<userId>` alone, a
+  // second Wall tab knocked the first out of every class, which reconnected and
+  // knocked the second out, round and round (30 kicks on 14 Dec 2026).
+  const identity = `${WALL_PREFIX}${user._id}:${crypto.randomBytes(4).toString('hex')}`
   const token = await livekit.mintToken({
     identity, name: user.displayName || 'Quality control', room: call.roomName,
     metadata: { kind: 'wall', hidden: true, monitor: false, userId: String(user._id) },

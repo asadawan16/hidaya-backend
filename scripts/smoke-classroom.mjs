@@ -425,7 +425,7 @@ try {
   console.log('\nQC class wall')
   r = await http('POST', `/portal/classroom/sessions/${sNow._id}/wall`, { user: admin })
   const wc = r.status === 200 ? claims(r.data.token) : {}
-  ok(r.status === 200 && r.data.identity === `wall:${admin._id}` && r.data.room === room, 'wall: a listener with classroom.listen gets a wall connection', r.data)
+  ok(r.status === 200 && r.data.identity.startsWith(`wall:${admin._id}:`) && r.data.room === room, 'wall: a listener with classroom.listen gets a wall connection', r.data)
   ok(wc.video?.hidden === true && wc.video?.canPublish === false && wc.video?.canPublishData === false && wc.video?.canSubscribe === true, 'wall token: hidden, listen only, no data', wc.video)
   await hook('participant_joined', room, `wall:${admin._id}`)
   call = await ClassCall.findOne({ roomName: room }).lean()
