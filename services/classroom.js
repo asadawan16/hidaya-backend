@@ -314,7 +314,7 @@ export async function joinSession(sessionId, who) {
     hidden,
   })
 
-  const preset = VIDEO_PRESETS[state.settings.videoQuality] || VIDEO_PRESETS.standard
+  const preset = VIDEO_PRESETS[state.settings.videoQuality] || VIDEO_PRESETS.saver
   return {
     url: livekitConfig().url,
     token,

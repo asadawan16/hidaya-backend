@@ -229,7 +229,7 @@ try {
   ok(tJoin.status === 200 && tJoin.data.url === 'wss://video.smoke.test', 'tutor joins: server url returned', tJoin.data)
   let c = claims(tJoin.data.token)
   ok(c.sub === `tutor:${tutor._id}` && c.video.room === `cls_${sNow._id}` && c.video.canPublish && c.video.canSubscribe && !c.video.hidden, 'tutor token: identity, room, full rights', c)
-  ok(tJoin.data.session.studentFirstName === 'Ahmed' && tJoin.data.video.height === 540 && tJoin.data.fallbackUrl.includes('meet.google'), 'session info, Standard video, Meet fallback')
+  ok(tJoin.data.session.studentFirstName === 'Ahmed' && tJoin.data.video.height === 360 && tJoin.data.fallbackUrl.includes('meet.google'), 'session info, Data saver video (default), Meet fallback')
   ok(tJoin.data.features.aiMonitoring === false && tJoin.data.features.chat === true, 'no AI on this call; chat on')
   ok(tJoin.data.lessonSession?._id === String(sNow._id) && tJoin.data.lessonSession.studentId.name === 'Ahmed Khan', 'tutor gets what the lesson-log form needs')
   ok(lkCalls('createRoom').some(x => x[1] === `cls_${sNow._id}`), 'room created on the media server')

@@ -37,7 +37,7 @@ const classroomSettingsSchema = new mongoose.Schema({
   //   off      — nobody waits
   lobby: { type: String, enum: ['links', 'everyone', 'off'], default: 'links' },
 
-  videoQuality: { type: String, enum: ['saver', 'standard', 'hd'], default: 'standard' },
+  videoQuality: { type: String, enum: ['saver', 'standard', 'hd'], default: 'saver' }, // saver since 16 Dec 2026: many tutors share one office line
 
   // Class chat: phone numbers typed into it are hidden (utils/phoneMask.js).
   chat: {
