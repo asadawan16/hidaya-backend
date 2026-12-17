@@ -12,6 +12,30 @@ import { isStripeEnabled, cancelSubscription as cancelStripeSubscription, retrie
 // PAYMENTS
 // ──────────────────────────────────────────────
 
+// The payer's phone and email are for `payment.contact` holders only (the super
+// admin by default). Staff who handle payments still see who paid, for what and
+// how much — just never how to reach the family.
+const canSeeContact = (req) => Boolean(req.userPermissions?.has('payment.contact'))
+
+function withoutContact(p) {
+  if (!p) return p
+  const out = { ...p }
+  delete out.studentEmail
+  delete out.studentPhone
+  if (out.paymentLink && typeof out.paymentLink === 'object') {
+    const link = { ...out.paymentLink }
+    delete link.payeeEmail
+    delete link.payeePhone
+    if (link.familyId?.primaryGuardian) {
+      link.familyId = { ...link.familyId, primaryGuardian: { name: link.familyId.primaryGuardian.name, relation: link.familyId.primaryGuardian.relation } }
+    }
+    out.paymentLink = link
+  }
+  return out
+}
+
+const paymentsFor = (req, list) => (canSeeContact(req) ? list : list.map(withoutContact))
+
 export async function listPayments(req, res) {
   try {
     const pg = Math.max(1, parseInt(req.query.page, 10) || 1)
@@ -29,8 +53,8 @@ export async function listPayments(req, res) {
       const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
       filter.$or = [
         { studentName: regex },
-        { studentEmail: regex },
-        { studentPhone: regex },
+        // Without payment.contact, a phone/email search would confirm whose number it is.
+        ...(canSeeContact(req) ? [{ studentEmail: regex }, { studentPhone: regex }] : []),
         { studentNames: regex },
         { invoiceNo: regex },
         { gatewayOrderId: regex },
@@ -69,7 +93,7 @@ export async function listPayments(req, res) {
       .limit(lim)
       .lean()
 
-    res.json({ records, total, page: safePage, pages })
+    res.json({ records: paymentsFor(req, records), total, page: safePage, pages })
   } catch (err) {
     console.error('listPayments error:', err)
     res.status(500).json({ error: 'Server error' })
@@ -164,7 +188,7 @@ export async function updatePayment(req, res) {
       meta: { paymentId: payment._id, changes: update },
     })
 
-    res.json(payment)
+    res.json(paymentsFor(req, [payment.toObject()])[0])
   } catch (err) {
     console.error('updatePayment error:', err)
     res.status(500).json({ error: 'Server error' })
@@ -329,7 +353,7 @@ export async function getPaymentLinkHistory(req, res) {
         .reduce((sum, p) => sum + p.amount, 0),
     }
 
-    res.json({ link, payments, stats })
+    res.json({ link, payments: paymentsFor(req, payments), stats })
   } catch (err) {
     console.error('getPaymentLinkHistory error:', err)
     res.status(500).json({ error: 'Server error' })

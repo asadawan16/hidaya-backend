@@ -48,7 +48,10 @@ export const PERMISSIONS = {
   schedule: ['schedule.read', 'schedule.manage', 'schedule.session_status'],
 
   // Payments
-  payment: ['payment.read', 'payment.create', 'payment.update'],
+  // payment.contact — see the payer's phone and email on the Payments page (and
+  // search by them). Super-admin only by default (client, 17 Dec 2026): staff
+  // who handle payments see who paid and for what, never how to reach them.
+  payment: ['payment.read', 'payment.create', 'payment.update', 'payment.contact'],
 
   // Payment links
   paymentLink: ['payment_link.read', 'payment_link.create', 'payment_link.delete', 'payment_link.send'],
@@ -239,7 +242,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   // opt-in restriction permissions). Of the per-person WhatsApp grants it keeps
   // the full inbox, which is the admin's by design; reminders and the
   // own-students level are for tutors.
-  admin: ALL_PERMISSIONS.filter(p => !['role.delete', 'fee.receivables', 'fee.tracker', 'pulse.view', 'class_link.read', 'class_link.manage', 'data.export', 'whatsapp.manage', 'whatsapp.reminder', 'whatsapp.chat_own', ...RESTRICTION_PERMISSIONS].includes(p)),
+  admin: ALL_PERMISSIONS.filter(p => !['role.delete', 'fee.receivables', 'fee.tracker', 'pulse.view', 'payment.contact', 'class_link.read', 'class_link.manage', 'data.export', 'whatsapp.manage', 'whatsapp.reminder', 'whatsapp.chat_own', ...RESTRICTION_PERMISSIONS].includes(p)),
 
   principal: [
     'student.read', 'student.approve', 'enrollment.read', 'enrollment.update',
