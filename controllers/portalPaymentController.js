@@ -17,24 +17,30 @@ import { isStripeEnabled, cancelSubscription as cancelStripeSubscription, retrie
 // how much — just never how to reach the family.
 const canSeeContact = (req) => Boolean(req.userPermissions?.has('payment.contact'))
 
+// A link without its payee email/phone. `hasEmail` stays, so "Send Email" still
+// shows: the server sends to the stored address without anyone reading it.
+function linkWithoutContact(l) {
+  if (!l || typeof l !== 'object') return l
+  const link = { ...l, hasEmail: Boolean(l.payeeEmail) }
+  delete link.payeeEmail
+  delete link.payeePhone
+  if (link.familyId?.primaryGuardian) {
+    link.familyId = { ...link.familyId, primaryGuardian: { name: link.familyId.primaryGuardian.name, relation: link.familyId.primaryGuardian.relation } }
+  }
+  return link
+}
+
 function withoutContact(p) {
   if (!p) return p
   const out = { ...p }
   delete out.studentEmail
   delete out.studentPhone
-  if (out.paymentLink && typeof out.paymentLink === 'object') {
-    const link = { ...out.paymentLink }
-    delete link.payeeEmail
-    delete link.payeePhone
-    if (link.familyId?.primaryGuardian) {
-      link.familyId = { ...link.familyId, primaryGuardian: { name: link.familyId.primaryGuardian.name, relation: link.familyId.primaryGuardian.relation } }
-    }
-    out.paymentLink = link
-  }
+  if (out.paymentLink && typeof out.paymentLink === 'object') out.paymentLink = linkWithoutContact(out.paymentLink)
   return out
 }
 
 const paymentsFor = (req, list) => (canSeeContact(req) ? list : list.map(withoutContact))
+const linksFor = (req, list) => (canSeeContact(req) ? list : list.map(linkWithoutContact))
 
 export async function listPayments(req, res) {
   try {
@@ -212,8 +218,7 @@ export async function listPaymentLinks(req, res) {
       const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
       filter.$or = [
         { payeeName: regex },
-        { payeeEmail: regex },
-        { payeePhone: regex },
+        ...(canSeeContact(req) ? [{ payeeEmail: regex }, { payeePhone: regex }] : []),
         { description: regex },
         { invoiceNo: regex },
         { token: regex },
@@ -233,7 +238,7 @@ export async function listPaymentLinks(req, res) {
       .limit(lim)
       .lean()
 
-    res.json({ records, total, page: safePage, pages })
+    res.json({ records: linksFor(req, records), total, page: safePage, pages })
   } catch (err) {
     console.error('listPaymentLinks error:', err)
     res.status(500).json({ error: 'Server error' })
@@ -326,7 +331,7 @@ export async function createPaymentLink(req, res) {
       meta: { paymentLinkId: link._id, invoiceNo, familyId, studentIds },
     })
 
-    res.status(201).json(link)
+    res.status(201).json(linksFor(req, [link.toObject()])[0])
   } catch (err) {
     console.error('createPaymentLink error:', err)
     res.status(500).json({ error: 'Server error' })
@@ -353,7 +358,7 @@ export async function getPaymentLinkHistory(req, res) {
         .reduce((sum, p) => sum + p.amount, 0),
     }
 
-    res.json({ link, payments: paymentsFor(req, payments), stats })
+    res.json({ link: linksFor(req, [link])[0], payments: paymentsFor(req, payments), stats })
   } catch (err) {
     console.error('getPaymentLinkHistory error:', err)
     res.status(500).json({ error: 'Server error' })
