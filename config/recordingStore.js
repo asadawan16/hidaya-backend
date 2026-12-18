@@ -14,6 +14,12 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
  * Links are signed on demand (upload: 15 min, listening: 10 min) and never
  * stored, so nothing in the database goes stale when a file is deleted.
  * Tests swap the whole store with setRecordingStoreForTests().
+ *
+ * Links are path-style (s3.<region>.amazonaws.com/<bucket>/<key>): from
+ * Pakistani lines (Dec 2026) the bucket's own host name,
+ * <bucket>.s3.eu-central-1.amazonaws.com, has its TLS handshake reset, so
+ * recordings would not play in the office while the same file loads fine
+ * through the regional host.
  */
 export const RECORDING_PREFIX = 'class-recordings/'
 
@@ -32,7 +38,7 @@ function s3() {
   const c = settings()
   const k = [c.region, c.accessKeyId].join('|')
   if (!client || clientKey !== k) {
-    client = new S3Client({ region: c.region, credentials: c.accessKeyId ? { accessKeyId: c.accessKeyId, secretAccessKey: c.secretAccessKey } : undefined })
+    client = new S3Client({ region: c.region, forcePathStyle: true, credentials: c.accessKeyId ? { accessKeyId: c.accessKeyId, secretAccessKey: c.secretAccessKey } : undefined })
     clientKey = k
   }
   return client
