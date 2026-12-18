@@ -317,6 +317,39 @@ try {
     ok(r.status === 200 && Array.isArray(r.data.chat), 'a hidden listener can still read the chat')
     r = await http('GET', '/classroom/room/state', { bearer: 'forged.token.here' })
     ok(r.status === 401, 'a forged token is refused')
+
+    // Device reports: the page says why there is no microphone, or no student.
+    const sentBefore = lkCalls('sendData').length
+    r = await http('POST', '/classroom/room/device', { bearer: lJoin.data.token, body: {
+      device: 'iPhone · Safari 18',
+      events: [
+        { event: 'joined', at: new Date().toISOString(), detail: 'mic on, camera on' },
+        { event: 'mic_failed', at: new Date().toISOString(), detail: `NotAllowedError: ${'x'.repeat(400)}` },
+        { event: 'hack', detail: 'not an event' },
+        { event: 'hidden', at: new Date(Date.now() + 5 * 864e5).toISOString() },
+      ],
+    } })
+    ok(r.status === 200 && r.data.saved === 3, 'device report: known events saved, unknown ones dropped', r.data)
+    let log = (await ClassCall.findOne({ roomName: linkRoom }).lean()).deviceLog
+    ok(log.length === 3 && log.every(d => d.identity === `student:${omar._id}` && d.kind === 'student' && d.device === 'iPhone · Safari 18'), 'device report: stored with who sent it and the device', log)
+    ok(log[1].detail.length === 200 && Math.abs(new Date(log[2].at) - Date.now()) < 60_000, 'device report: detail clipped, a clock days off is replaced by ours')
+    const relay = lkCalls('sendData').slice(sentBefore)
+    ok(relay.length === 1 && relay[0][2].type === 'device' && relay[0][2].event === 'hidden' && relay[0][3].topic === 'device'
+      && relay[0][3].destinationIdentities.length === 1 && relay[0][3].destinationIdentities[0] === `tutor:${tutor._id}`, 'device report: the latest problem goes to the tutor only', relay)
+    r = await http('POST', '/classroom/room/device', { bearer: lJoin.data.token, body: { events: [{ event: 'dropped', detail: 'SIGNAL_CLOSE' }, { event: 'rejoined' }] } })
+    ok(r.status === 200 && lkCalls('sendData').length === sentBefore + 1, 'device report: a drop and rejoin are logged, not relayed (the tutor sees those happen)')
+    r = await http('POST', '/classroom/room/device', { bearer: t.data.token, body: { events: [{ event: 'mic_failed' }] } })
+    ok(r.status === 200 && lkCalls('sendData').length === sentBefore + 1, 'device report: the tutor\'s own problems are logged, not relayed')
+    r = await http('POST', '/classroom/room/device', { bearer: lJoin.data.token, body: { events: Array.from({ length: 50 }, () => ({ event: 'visible' })) } })
+    ok(r.data.saved === 30, 'device report: at most 30 events a call', r.data)
+    r = await http('POST', '/classroom/room/device', { bearer: 'forged.token.here', body: { events: [{ event: 'joined' }] } })
+    ok(r.status === 401, 'device report: a forged token is refused')
+    r = await http('POST', '/classroom/room/device', { bearer: obs.data.token, body: { device: 'Windows · Chrome 158', events: [{ event: 'joined' }] } })
+    const nowCall = await ClassCall.findOne({ roomName: room }).lean()
+    r = await http('GET', `/portal/classroom/calls/${nowCall._id}`, { user: qcm })
+    ok(r.status === 200 && r.data.devices.some(d => d.kind === 'observer' && d.device === 'Windows · Chrome 158'), 'report: a monitor sees every device report')
+    r = await http('GET', `/portal/classroom/calls/${nowCall._id}`, { user: tUser })
+    ok(r.status === 200 && Array.isArray(r.data.devices) && !r.data.devices.some(d => d.kind === 'observer'), 'report: the tutor never sees a supervisor\'s')
   })
 
   console.log('\nJob: missed, reopened as late, waiting alert')

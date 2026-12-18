@@ -450,6 +450,11 @@ export async function getCall(req, res) {
       summary: f.summary ? call.summary : null,
       transcript: transcript ? transcript.map(l => ({ ...l, _id: undefined, id: String(l._id) })) : null,
       chat: call.chat || [],
+      // What each browser said about its devices and connection, oldest first.
+      // A tutor's report leaves out the supervisors', like their listening.
+      devices: (call.deviceLog || [])
+        .filter(d => monitor || d.kind !== 'observer')
+        .map(d => ({ identity: d.identity, kind: d.kind, at: d.at, event: d.event, detail: d.detail || '', device: d.device || '' })),
       canManage: monitor,
     })
   } catch (err) { fail(res, err) }

@@ -2,7 +2,7 @@ import crypto from 'crypto'
 import { aiSecret, entitledFeatures } from '../config/classroom.js'
 import {
   ClassroomError, handleWebhookEvent, ingestAiEvents, roomCaller, roomState, admit, removeFromRoom,
-  endFromRoom, postChat, leaveIdle, whisper, pointOut, loadState, joinSession, currentClassroomSessionFor, studentInClassroomOnly,
+  endFromRoom, postChat, leaveIdle, whisper, pointOut, recordDeviceEvents, loadState, joinSession, currentClassroomSessionFor, studentInClassroomOnly,
 } from '../services/classroom.js'
 import { receiveWebhook } from '../services/livekit.js'
 import StudentClassLink from '../models/StudentClassLink.js'
@@ -121,6 +121,12 @@ export async function roomWhisper(req, res) {
 
 export async function roomPoint(req, res) {
   try { res.json(await pointOut(await caller(req), req.body || {})) } catch (err) { fail(res, err) }
+}
+
+// The page's own report of its devices and connection (also sent after a drop,
+// and as the tab closes, so a token from a room just left still counts).
+export async function roomDevice(req, res) {
+  try { res.json(await recordDeviceEvents(await caller(req), req.body || {})) } catch (err) { fail(res, err) }
 }
 
 export async function roomIdle(req, res) {

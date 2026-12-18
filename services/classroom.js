@@ -580,6 +580,56 @@ export async function pointOut(caller, body = {}) {
   return { ok: true, id: point.id }
 }
 
+/**
+ * A browser in the class reports what happened to its devices and connection
+ * (Dec 2026). The media server only sees that a student sent no microphone or
+ * left; the page knows why: the microphone was refused, Safari went to the
+ * background, the line dropped and came back. Kept on the call for the class
+ * report and scripts/classroom-device-report.mjs, and the student's own
+ * problems go straight to the tutor, who otherwise teaches to someone who
+ * can't hear or be heard.
+ */
+export const DEVICE_EVENTS = [
+  'joined', 'mic_ok', 'mic_failed', 'mic_off', 'cam_ok', 'cam_failed', 'cam_off',
+  'audio_blocked', 'audio_ok', 'hidden', 'visible', 'reconnecting', 'reconnected',
+  'dropped', 'rejoining', 'rejoined', 'rejoin_failed', 'connect_failed', 'left', 'page_closed',
+]
+const DEVICE_EVENT_SET = new Set(DEVICE_EVENTS)
+// What the tutor is told about, the moment it happens.
+const DEVICE_RELAY = new Set(['mic_ok', 'mic_failed', 'mic_off', 'audio_blocked', 'audio_ok', 'hidden', 'visible'])
+const DEVICE_LOG_MAX = 400
+const DEVICE_BATCH_MAX = 30
+const clip = (v, n) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n)
+
+export async function recordDeviceEvents(caller, body = {}) {
+  const now = Date.now()
+  const device = clip(body.device, 80)
+  const rows = (Array.isArray(body.events) ? body.events : []).slice(0, DEVICE_BATCH_MAX)
+    .filter(e => e && DEVICE_EVENT_SET.has(e.event))
+    .map(e => {
+      // The browser's clock, trusted only within a day of ours.
+      const t = new Date(e.at).getTime()
+      return {
+        identity: caller.identity, kind: caller.kind,
+        at: new Date(Number.isFinite(t) && Math.abs(t - now) < 864e5 ? t : now),
+        event: e.event, detail: clip(e.detail, 200), device,
+      }
+    })
+  if (!rows.length) return { ok: true, saved: 0 }
+  await ClassCall.updateOne({ _id: caller.call._id }, { $push: { deviceLog: { $each: rows, $slice: -DEVICE_LOG_MAX } } })
+
+  if ((caller.kind === 'student' || caller.kind === 'tester') && caller.call.status !== 'ended') {
+    const latest = rows.filter(r => DEVICE_RELAY.has(r.event)).at(-1)
+    if (latest) {
+      const tutorIdentity = `${IDENTITY_PREFIX.tutor}${caller.call.tutorId}`
+      await livekit.sendRoomData(caller.call.roomName,
+        { type: 'device', identity: caller.identity, event: latest.event, detail: latest.detail, device, at: latest.at.toISOString() },
+        { topic: 'device', to: [tutorIdentity] })
+    }
+  }
+  return { ok: true, saved: rows.length }
+}
+
 const CHAT_MAX = 500
 export async function postChat(caller, text) {
   // A silent listener posting would give them away: they may read, not write.

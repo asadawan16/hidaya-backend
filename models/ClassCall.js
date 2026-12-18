@@ -169,6 +169,20 @@ const classCallSchema = new mongoose.Schema({
 
   // Last time the AI worker sent anything — the board shows "AI on" from it.
   aiSeenAt: { type: Date },
+
+  // What each person's browser reported about its devices and connection (Dec
+  // 2026): the media server sees only "no microphone" or "left", never why. A
+  // phone says here that the microphone was refused, that the page went to the
+  // background, that the line dropped and it came back by itself. The last 400.
+  deviceLog: [{
+    _id: false,
+    identity: String,
+    kind: String,
+    at: Date,
+    event: String, // DEVICE_EVENTS in services/classroom.js
+    detail: String,
+    device: String, // "iPhone · Safari 18"
+  }],
 }, { timestamps: true })
 
 classCallSchema.index({ status: 1, scheduledAt: -1 })

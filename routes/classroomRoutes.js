@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { aiEvents, aiRecordingUploadUrl, aiRecordingDone, getRoomState, roomChat, roomAdmit, roomRemove, roomEnd, roomIdle, roomWhisper, roomPoint } from '../controllers/classroomController.js'
+import { aiEvents, aiRecordingUploadUrl, aiRecordingDone, getRoomState, roomChat, roomAdmit, roomRemove, roomEnd, roomIdle, roomWhisper, roomPoint, roomDevice } from '../controllers/classroomController.js'
 
 // PUBLIC mount (/api/classroom) — no portal auth. Each route authenticates
 // itself: the AI worker with CLASSROOM_AI_SECRET, a browser in a class with the
@@ -19,5 +19,6 @@ router.post('/room/end', roomEnd)
 router.post('/room/idle', roomIdle)
 router.post('/room/whisper', roomWhisper)
 router.post('/room/point', roomPoint)
+router.post('/room/device', roomDevice)
 
 export default router
