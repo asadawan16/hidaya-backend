@@ -23,7 +23,7 @@ export const CLASSROOM_FEATURES = [
   { key: 'classroom', label: 'Video classroom', group: 'core', requires: [], description: 'Classes inside the portal: video, audio, screen share, timer, class chat, raise hand, device check, waiting room.' },
   { key: 'attendance', label: 'Automatic attendance', group: 'core', requires: ['classroom'], description: 'Join and leave times on the class; the class starts when the tutor joins; late and missed marked by themselves; "student is waiting" alerts.' },
   { key: 'monitor', label: 'Live Classroom board', group: 'core', requires: ['classroom'], description: 'Every class live / waiting / not started, listen in without being seen, join a class, end a class, call history and reports.' },
-  { key: 'whisper', label: 'Talk to the teacher', group: 'core', requires: ['classroom', 'monitor'], description: 'Someone listening in can speak to the tutor alone; the student hears nothing.' },
+  { key: 'whisper', label: 'Talk in the class', group: 'core', requires: ['classroom', 'monitor'], description: 'Someone listening in can speak to the tutor alone (the student hears nothing) or to the tutor and the student together.' },
   { key: 'silence_alert', label: 'Teacher not speaking alert', group: 'ai', requires: ['classroom'], description: 'Alerts admins when the tutor has not spoken for a few minutes while the student is in class.' },
   { key: 'cry_alert', label: 'Crying alert', group: 'ai', requires: ['classroom'], description: 'Listens for a child crying in the student\'s audio and alerts admins.' },
   { key: 'talk_time', label: 'Talk time', group: 'ai', requires: ['classroom'], description: 'How much the tutor and the student each spoke, and the longest silence, on every class report.' },

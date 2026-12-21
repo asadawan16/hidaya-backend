@@ -134,7 +134,9 @@ const classCallSchema = new mongoose.Schema({
   },
 
   // A listener speaking to the tutor alone ("Talk to teacher"), each time.
-  whispers: [{ _id: false, userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, identity: String, startedAt: Date, endedAt: Date }],
+  // A listener talking in the class: `to` 'tutor' (only the tutor heard) or
+  // 'everyone' (tutor and student). Rows from before `to` existed were 'tutor'.
+  whispers: [{ _id: false, userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, identity: String, to: { type: String, enum: ['tutor', 'everyone'] }, startedAt: Date, endedAt: Date }],
 
   // A listener pointing out a word the student read wrong (the lesson panel in
   // the class): sent to the tutor, who can add it as a mark. Counted on the QC tab.

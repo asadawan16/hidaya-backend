@@ -116,7 +116,7 @@ export async function roomRemove(req, res) {
 }
 
 export async function roomWhisper(req, res) {
-  try { res.json(await whisper(await caller(req), req.body?.on !== false)) } catch (err) { fail(res, err) }
+  try { res.json(await whisper(await caller(req), req.body?.on !== false, req.body?.to)) } catch (err) { fail(res, err) }
 }
 
 export async function roomPoint(req, res) {

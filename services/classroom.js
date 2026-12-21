@@ -535,15 +535,21 @@ export async function leaveIdle(caller) {
 }
 
 /**
- * "Talk to teacher": a listener speaks to the tutor alone. The media server
- * lets them publish their microphone (nothing else); their browser then allows
- * only the tutor to subscribe to it, and the student's page never plays a
- * listener's audio. `on: false` takes the right away again.
+ * A listener talks in the class. `to` picks who hears them:
+ *   'tutor'    "Talk to teacher": the tutor alone. Their browser allows only the
+ *              tutor to subscribe to the mic, and the student's page never plays it.
+ *   'everyone' "Speak to everyone" (Dec 2026, client): tutor AND student hear
+ *              them, and the student's page shows who is speaking.
+ * The media server lets them publish their microphone (nothing else) while
+ * they talk; `on: false` takes the right away again. Switching `to` while
+ * talking keeps the mic on and closes one stretch of the log and opens another.
  */
-export async function whisper(caller, on) {
-  if (caller.kind !== 'observer' || !caller.meta?.monitor) throw new ClassroomError('forbidden', 'Only someone listening in can talk to the teacher', 403)
+export const WHISPER_TO = ['tutor', 'everyone']
+export async function whisper(caller, on, to = 'tutor') {
+  if (caller.kind !== 'observer' || !caller.meta?.monitor) throw new ClassroomError('forbidden', 'Only someone listening in can talk in the class', 403)
   const state = await loadState()
-  if (!state.features.whisper) throw new ClassroomError('whisper_off', 'Talking to the teacher is switched off', 403)
+  if (!state.features.whisper) throw new ClassroomError('whisper_off', 'Talking in the class is switched off', 403)
+  const mode = WHISPER_TO.includes(to) ? to : 'tutor'
   const call = caller.call
   if (call.status === 'ended') throw new ClassroomError('closed', 'This class is not live', 410)
   const tutorIdentity = `${IDENTITY_PREFIX.tutor}${call.tutorId}`
@@ -555,16 +561,26 @@ export async function whisper(caller, on) {
     await livekit.updatePermission(call.roomName, caller.identity, { canPublish: !wasHidden, hidden: wasHidden })
   }
   const p = call.participants.find(x => x.identity === caller.identity)
-  await livekit.sendRoomData(call.roomName, { type: 'whisper', on: Boolean(on), from: caller.identity, name: p?.name || 'Supervisor' }, { topic: 'whisper', to: [tutorIdentity, caller.identity] })
+  const name = p?.name || 'Supervisor'
+  // Everyone in the room hears about "everyone" (the student's page subscribes
+  // to the voice and shows who is speaking). A message to the tutor alone also
+  // goes to everyone when it ENDS an "everyone" stretch, so the student's page
+  // stops playing it.
+  const open = call.whispers?.find(w => w.identity === caller.identity && !w.endedAt)
+  const wasEveryone = open?.to === 'everyone'
+  const msg = { type: 'whisper', on: Boolean(on), to: mode, from: caller.identity, name }
+  if (mode === 'everyone' || wasEveryone) await livekit.sendRoomData(call.roomName, msg, { topic: 'whisper' })
+  else await livekit.sendRoomData(call.roomName, msg, { topic: 'whisper', to: [tutorIdentity, caller.identity] })
   await withRoomLock(caller.room, async () => {
     const c = await ClassCall.findById(call._id)
     if (!c) return
-    const open = c.whispers.find(w => w.identity === caller.identity && !w.endedAt)
-    if (on && !open) c.whispers.push({ userId: caller.meta?.userId, identity: caller.identity, startedAt: new Date() })
-    if (!on && open) open.endedAt = new Date()
+    const now = new Date()
+    const cur = c.whispers.find(w => w.identity === caller.identity && !w.endedAt)
+    if (cur && (!on || (cur.to || 'tutor') !== mode)) cur.endedAt = now
+    if (on && (!cur || (cur.to || 'tutor') !== mode)) c.whispers.push({ userId: caller.meta?.userId, identity: caller.identity, to: mode, startedAt: now })
     await c.save()
   })
-  return { ok: true, on: Boolean(on), tutor: tutorIdentity }
+  return { ok: true, on: Boolean(on), to: mode, tutor: tutorIdentity }
 }
 
 // A listener points out a word the student read wrong. It goes to the tutor
