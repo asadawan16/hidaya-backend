@@ -45,7 +45,9 @@ export const PERMISSIONS = {
   // Scheduling / classes
   // schedule.session_status — edit a session's status/attendance to any valid enum
   // value (late, missed, on-time…). Broader than the super-admin reset-to-scheduled.
-  schedule: ['schedule.read', 'schedule.manage', 'schedule.session_status'],
+  // schedule.cover — give ONE class to another tutor (the regular tutor is away)
+  // and see the Cover classes page + log. Dec 2026, client request.
+  schedule: ['schedule.read', 'schedule.manage', 'schedule.session_status', 'schedule.cover'],
 
   // Payments
   // payment.contact — see the payer's phone and email on the Payments page (and
@@ -280,7 +282,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'tutor.read', 'tutor.update',
     'assignment.read', 'assignment.manage',
     'lesson.read', 'assessment.read', 'learning.assign', 'hiring.read',
-    'schedule.read', 'schedule.manage',
+    'schedule.read', 'schedule.manage', 'schedule.cover',
     'notice.read', 'notice.create',
     'complaint.read', 'complaint.create',
     'report.read', 'report.generate',
@@ -309,7 +311,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'assessment.read', 'assessment.create', 'assessment.template_manage',
     // QCI oversees the teaching schedule (manages tutors), so gets the full
     // session board + slot management, same surfaces as management roles.
-    'schedule.read', 'schedule.manage', 'schedule.session_status',
+    'schedule.read', 'schedule.manage', 'schedule.session_status', 'schedule.cover',
     'notice.read', 'notice.create',
     'complaint.read', 'complaint.create',
     'report.read',
@@ -334,6 +336,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     'badge.read', 'badge.approve',
     'report.read',
     'liveboard.view', 'classroom.monitor', 'classroom.listen', 'chat.use',
+    'schedule.cover',
     'advance.read', 'advance.request',
     'student_progress.read', 'fee.read', 'fee.manage',
     'student.feedback_quality',

@@ -193,6 +193,7 @@ async function loadSession(sessionId) {
   return ClassSession.findById(sessionId)
     .populate('studentId', 'name rollNo status userId')
     .populate('tutorId', 'name meetLink userId')
+    .populate('originalTutorId', 'meetLink')
     .populate('slotId', 'track meetLink')
 }
 
@@ -216,7 +217,7 @@ export async function joinSession(sessionId, who) {
   if (who.kind !== 'observer' && !tutorInRollout(state.settings, tutor._id)) {
     const backup = meetBackupOn(state.settings)
     throw new ClassroomError('not_in_rollout', backup ? 'Classes are using Google Meet for now' : 'This class uses its usual meeting link', 409, {
-      fallbackUrl: fallbackUrlOf(session), ...(backup ? { meetBackup: true } : {}),
+      fallbackUrl: await classFallbackUrl(session), ...(backup ? { meetBackup: true } : {}),
     })
   }
   if (who.kind === 'student' && ['leave', 'left'].includes(student.status)) {
@@ -337,7 +338,7 @@ export async function joinSession(sessionId, who) {
     },
     video: preset,
     features: clientFeatures(call.features, state.settings),
-    fallbackUrl: kind === 'observer' ? '' : fallbackUrlOf(session),
+    fallbackUrl: kind === 'observer' ? '' : await classFallbackUrl(session),
     testDay: kind === 'tester' ? true : undefined,
     // A listener's browser signs them out after this long without a touch.
     monitor: kind === 'observer' ? { idleMinutes: state.settings.monitor?.idleMinutes ?? 5 } : undefined,
@@ -378,8 +379,23 @@ export async function joinWall(sessionId, user) {
   return { url: livekitConfig().url, token, identity, room: call.roomName, callId: String(call._id) }
 }
 
+// A cover class (services/classCover.js) keeps the student's usual room: the
+// regular tutor's link, never the cover tutor's own.
 function fallbackUrlOf(session) {
-  return session.slotId?.meetLink || session.tutorId?.meetLink || ''
+  return session.slotId?.meetLink || session.originalTutorId?.meetLink || session.tutorId?.meetLink || ''
+}
+
+// The meeting link a tutor is sent to. For a cover class it is the link on the
+// student's own class page first (where the family actually goes), the same
+// one classCover.js#joinInfoFor shows on the cover tutor's pop-up.
+async function classFallbackUrl(session) {
+  if (session.originalTutorId) {
+    const studentId = session.studentId?._id || session.studentId
+    const { default: StudentClassLink } = await import('../models/StudentClassLink.js')
+    const link = studentId ? await StudentClassLink.findOne({ student: studentId, isActive: true }).select('url').lean() : null
+    if (link?.url) return link.url
+  }
+  return fallbackUrlOf(session)
 }
 
 /** The features a browser in the room cares about — never thresholds. */
@@ -1449,7 +1465,16 @@ async function tellStudentMissed(call) {
 export async function studentInClassroomOnly(studentId, state) {
   if (!state.on || !state.configured || !studentId) return false
   const slots = await ClassSlot.find({ studentId, active: true }).select('tutorId').lean()
-  return slots.length > 0 && slots.every(s => tutorInRollout(state.settings, s.tutorId))
+  if (!(slots.length > 0 && slots.every(s => tutorInRollout(state.settings, s.tutorId)))) return false
+  // A class this shift given to a cover tutor on Google Meet (services/classCover.js)
+  // still to come: that one is on Meet, so the student isn't "classroom only" today.
+  const from = new Date(`${currentShiftDate()}T00:00:00Z`)
+  const covered = await ClassSession.find({
+    studentId, originalTutorId: { $exists: true }, status: { $in: ['scheduled', 'started'] },
+    date: { $gte: from, $lt: new Date(from.getTime() + 2 * 86400_000) },
+  }).select('tutorId date scheduledStart scheduledEnd').lean()
+  const now = Date.now()
+  return !covered.some(c => { const t = sessionTimes(c); return t && t.endMs > now && !tutorInRollout(state.settings, c.tutorId) })
 }
 
 /**
@@ -1564,7 +1589,7 @@ async function tellLiveCallsToMove() {
   for (const call of live) {
     const session = await loadSession(call.sessionId)
     if (!session) continue
-    const url = fallbackUrlOf(session)
+    const url = await classFallbackUrl(session)
     const studentId = session.studentId?._id || session.studentId
     // A student who came from their /my-class page goes back to that link's
     // meeting (the page itself also shows it now); the tutor gets the class's link.

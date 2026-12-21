@@ -8,6 +8,9 @@ import {
   getLiveBoard, getMyLiveSessions, getMyUnloggedSessions, generateSessionsForDate, getBoard, getSlotBoard,
   getScheduleConfig, updateScheduleConfig, previewDaylightSaving, updateDaylightSaving, getMyAttendanceSummary,
 } from '../controllers/portalScheduleController.js'
+import {
+  getCoverReasons, getCoverDay, getCoverLog, getMyPendingCovers, getCoverOptions, postCover, postCoverAck,
+} from '../controllers/portalClassCoverController.js'
 
 const router = Router()
 router.use(portalAuth)
@@ -55,5 +58,16 @@ router.get('/my-live', requirePermission('schedule.read'), getMyLiveSessions)
 router.get('/my-attendance', requirePermission('schedule.read'), getMyAttendanceSummary)
 // A tutor's completed-but-unlogged sessions (auto/force completed) — prompt to log
 router.get('/my-unlogged', requirePermission('schedule.read'), getMyUnloggedSessions)
+
+// Cover classes (services/classCover.js): give ONE class to another tutor, the
+// cover tutor's OK, and the log. `schedule.cover` decides; the cover tutor
+// acknowledges their own class (checked in the service).
+router.get('/cover/reasons', requirePermission('schedule.cover'), getCoverReasons)
+router.get('/cover/day', requirePermission('schedule.cover'), denyStudentAccounts, getCoverDay)
+router.get('/cover/log', requirePermission('schedule.cover'), denyStudentAccounts, getCoverLog)
+router.get('/cover/mine', denyStudentAccounts, getMyPendingCovers)
+router.get('/sessions/:id/cover-options', requirePermission('schedule.cover'), denyStudentAccounts, getCoverOptions)
+router.post('/sessions/:id/cover', requirePermission('schedule.cover'), denyStudentAccounts, postCover)
+router.post('/sessions/:id/cover/acknowledge', denyStudentAccounts, postCoverAck)
 
 export default router

@@ -80,8 +80,15 @@ export async function getConfig(req, res) {
     } else {
       // "Everyone" is no secret, and covers a substitute or make-up tutor too.
       out.rollout = s.rollout
-      const slots = await ClassSlot.find({ studentId: req.user.linkedStudentId, active: true }).select('tutorId').lean()
-      out.classroomTutorIds = [...new Set(slots.map(x => String(x.tutorId)))].filter(id => tutorInRollout(s, id))
+      // Plus whoever teaches their classes this shift: a cover tutor
+      // (services/classCover.js) decides where that one class happens.
+      const shift = currentShiftDate()
+      const from = new Date(`${shift}T00:00:00Z`)
+      const [slots, today] = await Promise.all([
+        ClassSlot.find({ studentId: req.user.linkedStudentId, active: true }).select('tutorId').lean(),
+        ClassSession.find({ studentId: req.user.linkedStudentId, date: { $gte: from, $lt: new Date(from.getTime() + 2 * 86400_000) } }).select('tutorId').lean(),
+      ])
+      out.classroomTutorIds = [...new Set([...slots, ...today].map(x => String(x.tutorId)))].filter(id => tutorInRollout(s, id))
     }
     out.canMonitor = Boolean(isMonitor(req) && state.features.monitor)
     out.canListen = Boolean(canListen(req) && state.features.monitor)

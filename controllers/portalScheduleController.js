@@ -599,6 +599,7 @@ export async function listSessions(req, res) {
       const records = await ClassSession.find(filter)
         .populate('studentId', studentSel)
         .populate('tutorId', 'name tutorId')
+        .populate('originalTutorId', 'name tutorId')
         .populate('slotId', 'track meetLink')
         .sort(sortObj)
         .lean()
@@ -611,6 +612,7 @@ export async function listSessions(req, res) {
       let nextSessions = await ClassSession.find(nextFilter)
         .populate('studentId', studentSel)
         .populate('tutorId', 'name tutorId')
+        .populate('originalTutorId', 'name tutorId')
         .populate('slotId', 'track meetLink')
         .sort(sortObj)
         .lean()
@@ -629,6 +631,7 @@ export async function listSessions(req, res) {
     const records = await ClassSession.find(filter)
       .populate('studentId', studentSel)
       .populate('tutorId', 'name tutorId')
+      .populate('originalTutorId', 'name tutorId')
       .populate('slotId', 'track meetLink')
       .sort(sortObj)
       .skip((safePage - 1) * lim)
@@ -817,6 +820,7 @@ export async function getSession(req, res) {
     const session = await ClassSession.findById(req.params.id)
       .populate('studentId', 'name rollNo status performanceTags')
       .populate('tutorId', 'name tutorId')
+      .populate('originalTutorId', 'name tutorId')
       .populate('slotId', 'track durationMinutes')
       .lean()
     if (!session) return res.status(404).json({ error: 'Session not found' })
@@ -1014,6 +1018,7 @@ export async function getLiveBoard(req, res) {
     const activeSessions = await ClassSession.find({ status: 'started', ...scope })
       .populate('studentId', studentSel)
       .populate('tutorId', 'name tutorId roomNo meetLink')
+      .populate('originalTutorId', 'name tutorId')
       .populate('slotId', 'track durationMinutes')
       .sort({ tutorStartedAt: -1 })
       .lean()
@@ -1030,6 +1035,7 @@ export async function getLiveBoard(req, res) {
     const scheduled = await ClassSession.find({ status: 'scheduled', date: { $gte: dayStart, $lt: dayEnd }, ...scope })
       .populate('studentId', studentSel)
       .populate('tutorId', 'name tutorId roomNo meetLink')
+      .populate('originalTutorId', 'name tutorId')
       .populate('slotId', 'track durationMinutes')
       .lean()
 
@@ -1087,6 +1093,7 @@ export async function getMyLiveSessions(req, res) {
     const sessions = await ClassSession.find({ status: 'started', tutorId: req.user.linkedTutorId })
       .populate('studentId', 'name rollNo status performanceTags freshness leaveStartDate expectedResumeDate')
       .populate('tutorId', 'name tutorId roomNo meetLink')
+      .populate('originalTutorId', 'name tutorId')
       .populate('slotId', 'track durationMinutes')
       .sort({ tutorStartedAt: -1 })
       .lean()
@@ -1172,6 +1179,7 @@ export async function getMyUnloggedSessions(req, res) {
     })
       .populate('studentId', 'name rollNo status performanceTags freshness leaveStartDate expectedResumeDate')
       .populate('tutorId', 'name tutorId roomNo meetLink')
+      .populate('originalTutorId', 'name tutorId')
       .populate('slotId', 'track durationMinutes')
       .sort({ date: -1, scheduledStart: -1 })
       .limit(50)
@@ -1304,6 +1312,7 @@ export async function getBoard(req, res) {
     let sessions = await ClassSession.find(sFilter)
       .populate('studentId', studentSel)
       .populate('tutorId', 'name tutorId')
+      .populate('originalTutorId', 'name tutorId')
       .populate('slotId', 'track tracks meetLink durationMinutes startTime dayOfWeek active')
       .populate({ path: 'lessonEntryId', select: 'kind items customText notes classStart classEnd', populate: { path: 'items.curriculumItemId', select: 'label track type' } })
       .sort({ scheduledStart: 1 })
@@ -1318,6 +1327,7 @@ export async function getBoard(req, res) {
       let nextSessions = await ClassSession.find({ date: { $gte: nextStart, $lt: nextEnd }, ...baseScope })
         .populate('studentId', studentSel)
         .populate('tutorId', 'name tutorId')
+        .populate('originalTutorId', 'name tutorId')
         .populate('slotId', 'track tracks meetLink durationMinutes startTime dayOfWeek active')
         .populate({ path: 'lessonEntryId', select: 'kind items customText notes classStart classEnd', populate: { path: 'items.curriculumItemId', select: 'label track type' } })
         .sort({ scheduledStart: 1 })
@@ -1364,22 +1374,40 @@ export async function updateSession(req, res) {
     const session = await ClassSession.findById(req.params.id)
     if (!session) return res.status(404).json({ error: 'Session not found' })
 
+    // A tutor changed here is a correction, not a cover (that is POST
+    // /sessions/:id/cover, with the pop-up and the OK), but it is still recorded
+    // on the class so the Cover classes log shows who really taught it.
+    const prevTutorId = session.tutorId
     const fields = ['tutorId', 'studentId', 'scheduledStart', 'scheduledEnd', 'status', 'notes']
     for (const f of fields) {
       if (req.body[f] !== undefined) session[f] = req.body[f]
+    }
+    const tutorChanged = req.body.tutorId !== undefined && String(req.body.tutorId) !== String(prevTutorId)
+    if (tutorChanged) {
+      session.tutorChanges.push({
+        fromTutorId: prevTutorId, toTutorId: req.body.tutorId, kind: 'edit',
+        by: req.user?._id, byName: req.user?.displayName || req.user?.email || '', at: new Date(),
+      })
+      // Back to the regular tutor ends a cover; anyone else keeps it.
+      if (session.originalTutorId && String(session.originalTutorId) === String(req.body.tutorId)) {
+        session.originalTutorId = undefined
+        session.cover = undefined
+      }
     }
     if (req.body.date !== undefined) session.date = new Date(req.body.date)
 
     await session.save()
 
     await logActivity({
-      level: 'info', category: 'schedule', action: 'session_updated',
-      message: `Session updated: ${session._id}`, req, meta: { sessionId: session._id },
+      level: 'info', category: 'schedule', action: tutorChanged ? 'session_tutor_changed' : 'session_updated',
+      message: tutorChanged ? `Session ${session._id}: tutor changed on the schedule board by ${req.user?.displayName || req.user?.email || 'staff'}` : `Session updated: ${session._id}`,
+      req, meta: { sessionId: session._id, ...(tutorChanged ? { fromTutorId: String(prevTutorId), toTutorId: String(req.body.tutorId) } : {}) },
     })
 
     const populated = await ClassSession.findById(session._id)
       .populate('studentId', 'name rollNo status performanceTags freshness leaveStartDate expectedResumeDate')
       .populate('tutorId', 'name tutorId')
+      .populate('originalTutorId', 'name tutorId')
       .populate('slotId', 'track tracks meetLink durationMinutes startTime dayOfWeek active')
       .lean()
     res.json(populated)
