@@ -249,6 +249,17 @@ export async function plannedLessons(studentId, state) {
   return out
 }
 
+/** Where each subject's next lesson starts (the repeat portion's start when one is due), for the office's form. */
+export async function currentPlaces(studentId, state) {
+  const out = {}
+  for (const p of await plannedLessons(studentId, state)) {
+    const r = p.ref
+    if (!r) continue
+    out[p.subject] = r.kind === 'qaida' ? { lesson: r.qaidaLesson, page: r.qaidaPage, line: r.lineFrom } : { surah: r.surah, ayah: r.ayahFrom }
+  }
+  return out
+}
+
 // ── Revision: the last three lessons + the older-portion ladder ────────────
 
 async function ladderOf() {
@@ -440,16 +451,32 @@ function cleanSubject(s, body = {}) {
 
 const sameStart = (a, b) => JSON.stringify(a || null) === JSON.stringify(b ? cleanRef(b) : null)
 
+// "Count lessons from" (Dec 2026, client): a shift day, 'YYYY-MM-DD'. The
+// shift that carries that label starts at 7 AM PKT (02:00 UTC) on that date,
+// so every class of the shift counts. Up to 90 days ahead (a future date
+// keeps the student on the start until then).
+function countFrom(value) {
+  if (value == null || value === '') return null
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value))
+  const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 2)) : null
+  if (!d || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== value) throw new PlanError('Pick a valid date to count lessons from')
+  if (d < new Date('2025-01-01T00:00:00Z') || d > new Date(Date.now() + 90 * 864e5)) throw new PlanError('The date to count lessons from is too far back or too far ahead')
+  return d
+}
+
 /**
  * Save the setup. The first time (no setup yet) any lesson logger may do it —
  * the tutor in the first class. After that only `lesson.plan` holders.
- * A subject whose starting point changes starts counting from now.
+ * A subject whose starting point changes starts counting from now, or from
+ * `body.from` (a shift date, `lesson.plan` only): lessons saved from that
+ * day on move the student on from the start; older ones are ignored.
  */
 export async function savePlan(studentId, body = {}, { userId, canManage = false } = {}) {
   const sid = new mongoose.Types.ObjectId(String(studentId))
   if (!(await Student.exists({ _id: sid }))) throw new PlanError('Student not found', 404)
   const state = await StudentLessonState.findOne({ studentId: sid }).lean()
   if (state?.plan?.setupAt && !canManage) throw new PlanError('This student is already set up. Ask the office to change it.', 403, 'already_setup')
+  const from = canManage ? countFrom(body.from) : null
   const now = new Date()
   const set = {}
   let anyOn = false
@@ -460,7 +487,7 @@ export async function savePlan(studentId, body = {}, { userId, canManage = false
     const changedStart = clean.on && (!old.on || !sameStart(clean.start, old.start))
     const row = { ...clean, updatedAt: now }
     if (userId) row.updatedBy = userId
-    if (clean.on) row.startAt = changedStart ? now : old.startAt || now
+    if (clean.on) row.startAt = from || (changedStart ? now : old.startAt || now)
     set[`plan.${s}`] = row
   }
   if (!anyOn && body.none !== true) throw new PlanError('Switch on at least one subject (or tick "No reading lessons")')
@@ -475,6 +502,73 @@ export async function resetPlan(studentId) {
   await StudentLessonState.updateOne({ studentId: sid }, { $unset: { plan: 1 } })
   await LessonPlanRequest.updateMany({ studentId: sid, status: 'pending' }, { $set: { status: 'cancelled', decidedAt: new Date(), note: 'Setup was reset' } })
   return planView(null)
+}
+
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Every active student's setup, for the office's Lesson setup page (Dec 2026,
+ * client: "one page with every student's lesson"). Filters: `q` (name or roll
+ * number), `tutorId` (students with an active slot with that tutor), `status`
+ * (`set` | `not_set`). Each row on the page carries where the student is now
+ * (the next lesson per subject) and their last lesson on record.
+ */
+export async function listPlans({ q = '', tutorId = '', status = 'all', page = 1, limit = 25 } = {}) {
+  const match = { status: 'active' }
+  const text = String(q || '').trim().slice(0, 80)
+  if (text) match.$or = [{ name: new RegExp(escapeRe(text), 'i') }, { rollNo: new RegExp(`^${escapeRe(text)}`, 'i') }]
+  if (tutorId) {
+    if (!mongoose.isValidObjectId(String(tutorId))) throw new PlanError('Unknown tutor')
+    match._id = { $in: await ClassSlot.distinct('studentId', { tutorId: new mongoose.Types.ObjectId(String(tutorId)), active: true }) }
+  }
+  const students = await Student.find(match).select('name rollNo').collation({ locale: 'en' }).sort({ name: 1 }).lean()
+  const states = await StudentLessonState.find({ studentId: { $in: students.map(s => s._id) } }).select('studentId plan').lean()
+  const stateOf = new Map(states.map(s => [String(s.studentId), s]))
+  const isSet = (s) => Boolean(stateOf.get(String(s._id))?.plan?.setupAt)
+  const counts = { all: students.length, set: students.filter(isSet).length }
+  counts.not_set = counts.all - counts.set
+  const pool = status === 'set' ? students.filter(isSet) : status === 'not_set' ? students.filter(s => !isSet(s)) : students
+  const per = Math.min(Math.max(int(limit) || 25, 1), 50)
+  const pages = Math.max(1, Math.ceil(pool.length / per))
+  const pg = Math.min(Math.max(int(page) || 1, 1), pages)
+  const rows = pool.slice((pg - 1) * per, pg * per)
+  const ids = rows.map(r => r._id)
+
+  const [slots, lastEntries] = await Promise.all([
+    ClassSlot.find({ studentId: { $in: ids }, active: true }).select('studentId tutorId').populate('tutorId', 'tutorId name').lean(),
+    LessonEntry.aggregate([
+      { $match: { studentId: { $in: ids } } },
+      { $sort: { date: -1, createdAt: -1 } },
+      { $group: { _id: '$studentId', date: { $first: '$date' }, items: { $first: '$items' }, customText: { $first: '$customText' } } },
+    ]),
+  ])
+  const tutorsOf = new Map()
+  for (const s of slots) {
+    if (!s.tutorId) continue
+    const list = tutorsOf.get(String(s.studentId)) || []
+    if (!list.some(t => t.id === String(s.tutorId._id))) list.push({ id: String(s.tutorId._id), tutorId: s.tutorId.tutorId || '', name: s.tutorId.name || '' })
+    tutorsOf.set(String(s.studentId), list)
+  }
+  const lastOf = new Map(lastEntries.map(e => [String(e._id), {
+    date: e.date,
+    text: ((e.items || []).map(i => portionLabel(i.ref) || i.ayah || [i.fromUnit, i.toUnit].filter(Boolean).join(' to ')).filter(Boolean).join(', ') || e.customText || '').replace(/\s*[–—]\s*/g, ' to '),
+  }]))
+
+  const out = []
+  for (const s of rows) {
+    const state = stateOf.get(String(s._id))
+    const view = planView(state)
+    const next = {}
+    for (const p of state?.plan?.setupAt ? await plannedLessons(s._id, state) : []) {
+      next[p.subject] = { label: p.label, repeat: p.repeat, reason: p.reason, done: p.done }
+    }
+    out.push({
+      id: String(s._id), name: s.name, rollNo: s.rollNo || '',
+      tutors: tutorsOf.get(String(s._id)) || [],
+      plan: view, next, lastLesson: lastOf.get(String(s._id)) || null,
+    })
+  }
+  return { rows: out, page: pg, pages, total: pool.length, counts }
 }
 
 export async function needsSetup(studentId) {

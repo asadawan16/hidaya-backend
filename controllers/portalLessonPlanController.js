@@ -2,7 +2,7 @@ import mongoose from 'mongoose'
 import StudentLessonState from '../models/StudentLessonState.js'
 import Student from '../models/Student.js'
 import {
-  PlanError, planView, suggestPlan, savePlan, resetPlan, listRequests, createRequest, decideRequest, cancelRequest, ladderView,
+  PlanError, planView, suggestPlan, savePlan, resetPlan, listPlans, currentPlaces, listRequests, createRequest, decideRequest, cancelRequest, ladderView,
 } from '../services/lessonPlan.js'
 import { logActivity } from '../utils/activityLogger.js'
 
@@ -32,7 +32,10 @@ export async function getPlan(req, res) {
       listRequests({ status: 'pending', studentId: student._id }),
       ladderView(student._id),
     ])
-    res.json({ student: { id: String(student._id), name: student.name, rollNo: student.rollNo || '' }, plan, suggestion, requests, ladder, canManage: canManage(req) })
+    // Where the student is now, per subject: the office's form starts there, so
+    // saving a change never sends anyone back to the first start.
+    const current = plan.setup && canManage(req) ? await currentPlaces(student._id, state) : null
+    res.json({ student: { id: String(student._id), name: student.name, rollNo: student.rollNo || '' }, plan, suggestion, current, requests, ladder, canManage: canManage(req) })
   } catch (err) { fail(res, err, 'Lesson plan') }
 }
 
@@ -44,6 +47,15 @@ export async function putPlan(req, res) {
     logActivity({ level: 'info', category: 'portal', action: 'lesson_plan_saved', message: `Lesson setup saved for student ${req.params.studentId}`, req, meta: { studentId: req.params.studentId } }).catch(() => {})
     res.json({ plan })
   } catch (err) { fail(res, err, 'Save lesson plan') }
+}
+
+// GET /plans?q=&tutorId=&status=all|set|not_set&page= (lesson.plan) — every
+// active student's setup, for the Lesson setup page.
+export async function listAllPlans(req, res) {
+  try {
+    const { q, tutorId, status, page, limit } = req.query
+    res.json(await listPlans({ q, tutorId, status, page, limit }))
+  } catch (err) { fail(res, err, 'Lesson setups') }
 }
 
 // DELETE /plan/:studentId (lesson.plan) — the next class asks for the setup again.

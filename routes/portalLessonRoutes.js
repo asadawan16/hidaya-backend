@@ -10,7 +10,7 @@ import {
 } from '../controllers/portalLessonController.js'
 import { denyStudentAccounts } from '../middleware/studentScope.js'
 import {
-  getPlan, putPlan, deletePlan, getRequests, postRequest, approveRequest, rejectRequest, deleteRequest,
+  getPlan, putPlan, deletePlan, listAllPlans, getRequests, postRequest, approveRequest, rejectRequest, deleteRequest,
 } from '../controllers/portalLessonPlanController.js'
 
 const router = Router()
@@ -50,6 +50,7 @@ router.get('/settings', requireAnyPermission('lesson.log', 'lesson.settings'), d
 router.put('/settings', requirePermission('lesson.settings'), denyStudentAccounts, updateLessonSettings)
 
 // The lesson setup (Dec 2026): set in the first class, changed by lesson.plan.
+router.get('/plans', requirePermission('lesson.plan'), denyStudentAccounts, listAllPlans)
 router.get('/plan-requests', requirePermission('lesson.plan'), denyStudentAccounts, getRequests)
 router.post('/plan-requests/:id/approve', requirePermission('lesson.plan'), denyStudentAccounts, approveRequest)
 router.post('/plan-requests/:id/reject', requirePermission('lesson.plan'), denyStudentAccounts, rejectRequest)

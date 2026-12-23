@@ -624,7 +624,7 @@ export async function pointOut(caller, body = {}) {
 export const DEVICE_EVENTS = [
   'joined', 'mic_ok', 'mic_failed', 'mic_off', 'cam_ok', 'cam_failed', 'cam_off',
   'audio_blocked', 'audio_ok', 'hidden', 'visible', 'reconnecting', 'reconnected',
-  'dropped', 'rejoining', 'rejoined', 'rejoin_failed', 'connect_failed', 'left', 'page_closed',
+  'dropped', 'rejoining', 'rejoined', 'rejoin_failed', 'fast_rejoin', 'connect_failed', 'left', 'page_closed',
 ]
 const DEVICE_EVENT_SET = new Set(DEVICE_EVENTS)
 // What the tutor is told about, the moment it happens.
