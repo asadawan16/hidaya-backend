@@ -1,11 +1,17 @@
 import Role from '../models/Role.js'
+import User from '../models/User.js'
 import { ALL_PERMISSIONS, PERMISSIONS } from '../config/permissions.js'
 import { logActivity } from '../utils/activityLogger.js'
 
 export async function listRoles(req, res) {
   try {
-    const roles = await Role.find().sort({ system: -1, key: 1 })
-    res.json(roles)
+    // Each role carries how many active logins hold it (the Roles page shows it).
+    const [roles, counts] = await Promise.all([
+      Role.find().sort({ system: -1, key: 1 }).lean(),
+      User.aggregate([{ $match: { status: 'active' } }, { $unwind: '$roles' }, { $group: { _id: '$roles', n: { $sum: 1 } } }]),
+    ])
+    const byRole = new Map(counts.map(c => [String(c._id), c.n]))
+    res.json(roles.map(r => ({ ...r, userCount: byRole.get(String(r._id)) || 0 })))
   } catch (err) {
     console.error('List roles error:', err)
     res.status(500).json({ error: 'Server error' })
