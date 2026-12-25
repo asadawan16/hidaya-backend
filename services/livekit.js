@@ -57,6 +57,14 @@ export async function mintToken(o) {
   return at.toJwt()
 }
 
+// Everyone in a room counts toward this: the tutor, the student, the AI, every
+// listener AND every office Class Wall tab (each one is a hidden connection to
+// every running class). At 8, on 25 Dec 2026, rooms filled up with Wall tabs
+// and listeners, and LiveKit refused 813 joins ("room has exceeded its max
+// participants"), a tutor's own among them. A Wall connection only receives
+// two microphones, so a high cap costs little; it is a safety limit, not a seat plan.
+export const ROOM_MAX_PARTICIPANTS = 40
+
 /**
  * Create the room if it isn't there; always (re)write its metadata — the AI
  * worker reads its instructions from it, so a settings change made before the
@@ -66,7 +74,7 @@ export async function ensureRoom(name, metadata) {
   const svc = roomService()
   const md = JSON.stringify(metadata || {})
   try {
-    await svc.createRoom({ name, emptyTimeout: 10 * 60, departureTimeout: 60, maxParticipants: 8, metadata: md })
+    await svc.createRoom({ name, emptyTimeout: 10 * 60, departureTimeout: 60, maxParticipants: ROOM_MAX_PARTICIPANTS, metadata: md })
   } catch (err) {
     // createRoom on an existing room returns it; anything else is a real failure.
     throw wrap(err, 'Could not open the classroom')

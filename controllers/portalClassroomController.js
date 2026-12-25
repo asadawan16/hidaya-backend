@@ -307,10 +307,13 @@ export async function getLive(req, res) {
     } else if (s.rollout !== 'all') q.tutorId = { $in: s.pilotTutorIds || [] }
     const sessions = await ClassSession.find(q)
       .populate('studentId', 'name rollNo')
-      .populate('tutorId', 'name qcUserIds')
+      .populate('tutorId', 'name tutorId qcUserIds')
       .populate('slotId', 'track')
       .lean()
-    const calls = await ClassCall.find({ sessionId: { $in: sessions.map(x => x._id) } }).lean()
+    // Polled every 20 s by every Live Classroom tab: leave out what the board
+    // never shows (chat, device reports, summary, points, recordings).
+    const calls = await ClassCall.find({ sessionId: { $in: sessions.map(x => x._id) } })
+      .select('-chat -deviceLog -summary -points -recordings -whispers').lean()
     const me = String(req.user._id)
     const byId = new Map(calls.map(c => [String(c.sessionId), c]))
     const now = Date.now()
@@ -325,7 +328,8 @@ export async function getLive(req, res) {
         sessionStatus: session.status,
         attendance: session.attendance || '',
         student: { id: String(session.studentId?._id || ''), name: session.studentId?.name || '', rollNo: session.studentId?.rollNo || '' },
-        tutor: { id: String(session.tutorId?._id || ''), name: session.tutorId?.name || '' },
+        // `code` is the tutor number the office knows them by (T18), not the employee id.
+        tutor: { id: String(session.tutorId?._id || ''), name: session.tutorId?.name || '', code: session.tutorId?.tutorId || '' },
         track: session.slotId?.track || '',
         startsAt: t ? new Date(t.startMs).toISOString() : null,
         endsAt: t ? new Date(t.endMs).toISOString() : null,

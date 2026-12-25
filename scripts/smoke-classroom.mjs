@@ -62,7 +62,7 @@ const ok = (c, m, detail = '') => {
 // ── LiveKit stub ──
 const lk = { rooms: new Map(), present: new Map(), calls: [], down: false }
 setRoomServiceForTests({
-  async createRoom(o) { lk.calls.push(['createRoom', o.name]); lk.rooms.set(o.name, o.metadata); return { name: o.name } },
+  async createRoom(o) { lk.calls.push(['createRoom', o.name, o.maxParticipants]); lk.rooms.set(o.name, o.metadata); return { name: o.name } },
   async updateRoomMetadata(name, md) { lk.calls.push(['updateRoomMetadata', name]); lk.rooms.set(name, md); return {} },
   async updateParticipant(room, identity, opts) { lk.calls.push(['updateParticipant', room, identity, opts]); return {} },
   async removeParticipant(room, identity) { lk.calls.push(['removeParticipant', room, identity]) },
@@ -233,6 +233,8 @@ try {
   ok(tJoin.data.features.aiMonitoring === false && tJoin.data.features.chat === true, 'no AI on this call; chat on')
   ok(tJoin.data.lessonSession?._id === String(sNow._id) && tJoin.data.lessonSession.studentId.name === 'Ahmed Khan', 'tutor gets what the lesson-log form needs')
   ok(lkCalls('createRoom').some(x => x[1] === `cls_${sNow._id}`), 'room created on the media server')
+  // 25 Dec 2026: at 8, Wall tabs and listeners filled rooms and a tutor was refused.
+  ok(lkCalls('createRoom').filter(x => x[1] === `cls_${sNow._id}`).every(x => x[2] >= 30), 'room made with room for the Wall and listeners (cap ≥ 30, was 8)')
   const md = JSON.parse(lk.rooms.get(`cls_${sNow._id}`))
   ok(md.ai === null && md.tutor === `tutor:${tutor._id}` && md.names[`student:${ahmed._id}`] === 'Ahmed', 'room metadata: no AI, roles and names', md)
 
@@ -276,6 +278,13 @@ try {
   await ClassCall.updateOne({ roomName: room }, { $set: { 'participants.$[p].intervals.$[].joinedAt': new Date(Date.now() - 60_000) } }, { arrayFilters: [{ 'p.kind': 'observer' }] })
   const bad = await fetch(`${base}/classroom/webhook`, { method: 'POST', headers: { Authorization: 'nope' }, body: '{"event":"participant_joined"}' })
   ok(bad.status === 401, 'unsigned webhook refused')
+  {
+    const before = await ClassCall.findOne({ roomName: room }).lean()
+    ok(await hook('participant_joined', room, `wall:${qcm._id}:ab12cd34`) === 200, 'a Class Wall join webhook is accepted')
+    await hook('participant_left', room, `wall:${qcm._id}:ab12cd34`)
+    const after = await ClassCall.findOne({ roomName: room }).lean()
+    ok(after.participants.length === before.participants.length && !after.participants.some(p => p.identity.startsWith('wall:')), 'Wall joins and leaves change nothing on the call')
+  }
 
   const lateTutor = await http('POST', `/portal/classroom/sessions/${sLate._id}/join`, { user: tUser })
   await hook('participant_joined', lateTutor.data.room, `tutor:${tutor._id}`)
@@ -294,6 +303,7 @@ try {
     ok(r.status === 200 && r.data.waiting.length === 0, 'the student does not see the waiting list')
     r = await http('GET', '/portal/classroom/live', { user: qcm })
     ok(r.data.rows.find(x => x.sessionId === String(sLink._id))?.state === 'waiting_admit', 'board: student in the waiting room with the tutor there → waiting_admit, not live')
+    ok(r.data.rows.find(x => x.sessionId === String(sLink._id))?.tutor?.code === 'T01', 'board: the tutor carries their number (T01) for the Wall', r.data.rows[0]?.tutor)
     r = await http('POST', '/classroom/room/chat', { bearer: lJoin.data.token, body: { text: 'hello?' } })
     ok(r.status === 403 && r.data.code === 'waiting', 'a student still in the waiting room cannot post in the class chat', r)
     r = await http('POST', '/classroom/room/admit', { bearer: lJoin.data.token, body: { identity: `student:${omar._id}` } })

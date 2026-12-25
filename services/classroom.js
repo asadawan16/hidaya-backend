@@ -697,6 +697,13 @@ export async function handleWebhookEvent(ev) {
 }
 
 async function webhookLocked(ev, roomName) {
+  // Joins and leaves of the AI and of hidden Class Wall tabs change nothing:
+  // skip them before loading the call (a Wall tab joins every room, so these
+  // are most of the night's webhooks).
+  if (ev.event !== 'room_finished' && ev.event !== 'room_started') {
+    const kind = kindOfIdentity(ev.participant?.identity)
+    if (!ev.participant?.identity || kind === 'ai' || kind === 'other') return { ignored: true }
+  }
   const call = await ClassCall.findOne({ roomName })
   if (!call) return { ignored: true }
   const at = webhookTime(ev)
